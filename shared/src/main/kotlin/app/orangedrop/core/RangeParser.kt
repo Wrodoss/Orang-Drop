@@ -32,7 +32,8 @@ object RangeParser {
 
         val start = first.toLongOrNull() ?: return RangeResult.None
         if (start < 0) return RangeResult.None
-        val end = if (last.isEmpty()) size - 1 else (last.toLongOrNull() ?: return RangeResult.None)
+        // An open-ended range has no explicit end; it must not be mistaken for end < start.
+        val end = if (last.isEmpty()) Long.MAX_VALUE else (last.toLongOrNull() ?: return RangeResult.None)
         if (end < start) return RangeResult.None
         if (start >= size) return RangeResult.Unsatisfiable
         return RangeResult.Partial(start, minOf(end, size - 1))

@@ -33,6 +33,12 @@ class RangeParserTest {
         assertEquals(RangeResult.Unsatisfiable, RangeParser.parse("bytes=100-120", size))
     }
 
+    @Test fun openEndedStartBeyondEndIsUnsatisfiable() {
+        assertEquals(RangeResult.Unsatisfiable, RangeParser.parse("bytes=100-", size))
+        assertEquals(RangeResult.Unsatisfiable, RangeParser.parse("bytes=9000-", size))
+        assertEquals(RangeResult.Partial(99, 99), RangeParser.parse("bytes=99-", size))
+    }
+
     @Test fun malformedOrUnsupportedFallsBackToFull() {
         assertEquals(RangeResult.None, RangeParser.parse("bytes=abc-def", size))
         assertEquals(RangeResult.None, RangeParser.parse("bytes=20-10", size))
