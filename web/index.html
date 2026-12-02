@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#212121">
+  <title>OrangeDrop</title>
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/" aria-label="OrangeDrop">
+      <img src="/assets/logo.svg" alt="" width="32" height="32">
+      <span>OrangeDrop</span>
+    </a>
+    <div id="conn" class="conn" role="status" hidden>
+      <span class="dot"></span><span id="conn-text">Połączono</span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main>
+    <noscript><p class="notice">Ta strona wymaga włączonego JavaScriptu.</p></noscript>
+
+    <!-- Sign-in: shown until the browser has a session -->
+    <section id="screen-locked" class="screen" hidden>
+      <h1>Wpisz kod z ekranu</h1>
+      <p class="lead">Kod widać w aplikacji OrangeDrop na drugim urządzeniu. Możesz też zeskanować tam kod QR.</p>
+      <form id="pin-form" autocomplete="off">
+        <label class="sr-only" for="pin">Kod z sześciu cyfr</label>
+        <input id="pin" class="pin" type="text" inputmode="numeric" pattern="[0-9]*"
+               autocomplete="one-time-code" maxlength="8" placeholder="000000" autofocus>
+        <button id="pin-submit" class="btn primary" type="submit">Połącz</button>
+      </form>
+      <p id="pin-msg" class="msg" role="alert" hidden></p>
+    </section>
+
+    <!-- Main: shown after sign-in -->
+    <section id="screen-main" class="screen wide" hidden>
+      <div id="card-download" class="card" hidden>
+        <div class="card-head">
+          <div>
+            <h2>Pliki do pobrania</h2>
+            <p id="files-sub" class="sub"></p>
+          </div>
+          <button id="download-all" class="btn" type="button">Pobierz wszystkie</button>
+        </div>
+        <ul id="files" class="list"></ul>
+        <p id="files-empty" class="empty" hidden>Nic tu jeszcze nie ma. Dodaj pliki w aplikacji OrangeDrop, a pojawią się tutaj same.</p>
+      </div>
+
+      <div id="card-transfers" class="card" hidden>
+        <h2>Trwa przesyłanie</h2>
+        <ul id="transfers" class="list"></ul>
+      </div>
+
+      <div id="card-upload" class="card" hidden>
+        <div class="card-head">
+          <div>
+            <h2>Wyślij na to urządzenie</h2>
+            <p id="upload-sub" class="sub"></p>
+          </div>
+        </div>
+        <div id="drop" class="drop" tabindex="0" role="button" aria-label="Wybierz pliki do wysłania">
+          <p class="drop-title">Upuść tu pliki lub foldery</p>
+          <p class="drop-hint">albo wybierz je z urządzenia</p>
+          <div class="drop-actions">
+            <button id="pick-files" class="btn primary" type="button">Wybierz pliki</button>
+            <button id="pick-folder" class="btn" type="button">Wybierz folder</button>
+          </div>
+          <input id="input-files" type="file" multiple hidden>
+          <input id="input-folder" type="file" webkitdirectory multiple hidden>
+        </div>
+        <div id="uploads-bar" class="bar-row" hidden>
+          <span id="uploads-summary" class="sub"></span>
+          <button id="cancel-all" class="btn small" type="button">Anuluj wszystkie</button>
+        </div>
+        <ul id="uploads" class="list"></ul>
+      </div>
+
+      <div class="foot">
+        <button id="logout" class="link" type="button">Rozłącz to urządzenie</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="/assets/util.js"></script>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

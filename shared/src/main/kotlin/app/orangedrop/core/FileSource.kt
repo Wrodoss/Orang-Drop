@@ -1,0 +1,71 @@
+package app.orangedrop.core
+
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+
+/**
+ * Something that can be streamed to a client. Desktop uses [JavaFileSource];
+ * Android implements this on top of content:// URIs. Nothing is ever loaded fully into memory.
+ */
+interface FileSource {
+    val name: String
+    val size: Long
+    val mimeType: String?
+
+    /** Opens a fresh stream starting at [offset] bytes. The caller closes it. */
+    fun open(offset: Long = 0): InputStream
+}
+
+class JavaFileSource(
+    private val file: File,
+    override val name: String = file.name,
+    override val mimeType: String? = null,
+) : FileSource {
+    override val size: Long get() = file.length()
+
+    override fun open(offset: Long): InputStream {
+        val input = FileInputStream(file)
+        try {
+            if (offset > 0) input.channel.position(offset)
+        } catch (e: Exception) {
+            input.close()
+            throw e
+        }
+        return input
+    }
+}
+
+object MimeTypes {
+    private val byExtension = mapOf(
+        "txt" to "text/plain", "html" to "text/html", "htm" to "text/html", "css" to "text/css",
+        "csv" to "text/csv", "json" to "application/json", "xml" to "application/xml",
+        "pdf" to "application/pdf", "zip" to "application/zip", "gz" to "application/gzip",
+        "7z" to "application/x-7z-compressed", "rar" to "application/vnd.rar",
+        "apk" to "application/vnd.android.package-archive",
+        "doc" to "application/msword",
+        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" to "application/vnd.ms-excel",
+        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" to "application/vnd.ms-powerpoint",
+        "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "png" to "image/png", "gif" to "image/gif",
+        "webp" to "image/webp", "heic" to "image/heic", "svg" to "image/svg+xml",
+        "mp3" to "audio/mpeg", "wav" to "audio/wav", "ogg" to "audio/ogg", "m4a" to "audio/mp4",
+        "flac" to "audio/flac",
+        "mp4" to "video/mp4", "mkv" to "video/x-matroska", "webm" to "video/webm",
+        "mov" to "video/quicktime", "avi" to "video/x-msvideo",
+    )
+
+    const val FALLBACK = "application/octet-stream"
+
+    fun guess(fileName: String, declared: String? = null): String {
+        if (!declared.isNullOrBlank() && declared.contains('/') && declared.length < 100 &&
+            declared.none { it.isWhitespace() || it.code < 0x20 }
+        ) {
+            return declared
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return byExtension[ext] ?: FALLBACK
+    }
+}
