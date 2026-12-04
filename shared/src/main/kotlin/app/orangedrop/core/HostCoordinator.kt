@@ -97,6 +97,9 @@ class HostCoordinator(
             return false
         }
         server = srv
+        // Publish the running state right away; the collectors below only deliver later updates.
+        val running = srv.status.value
+        state.update { it.copy(status = running, phase = running.phase, files = srv.shares.files.value) }
         observe(srv)
         true
     }
