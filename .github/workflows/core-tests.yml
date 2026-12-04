@@ -18,8 +18,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.14.3
-      - name: Run unit and endpoint tests
+      - name: Run server tests (unit, endpoints, real-socket end-to-end)
         run: gradle :shared:test --no-daemon --stacktrace
+      - name: Run UI tests
+        run: gradle :ui:desktopTest --no-daemon --stacktrace
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
