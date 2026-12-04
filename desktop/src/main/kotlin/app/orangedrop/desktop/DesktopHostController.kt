@@ -1,0 +1,128 @@
+package app.orangedrop.desktop
+
+import app.orangedrop.core.FileSource
+import app.orangedrop.core.HostCoordinator
+import app.orangedrop.core.HostMode
+import app.orangedrop.core.HostSettings
+import app.orangedrop.core.JavaFileSource
+import app.orangedrop.core.QrEncoder
+import app.orangedrop.core.ServerPhase
+import app.orangedrop.ui.HostController
+import app.orangedrop.ui.HostState
+import java.awt.FileDialog
+import java.awt.Frame
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.io.File
+import java.util.prefs.Preferences
+import javax.swing.JFileChooser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+class DesktopHostController(private val scope: CoroutineScope) : HostController {
+    private val prefs: Preferences = Preferences.userRoot().node("orangedrop")
+
+    private val coordinator: HostCoordinator = HostCoordinator(
+        scope = scope,
+        initialSettings = HostSettings(
+            port = prefs.getInt("port", 8080),
+            idleMinutes = prefs.getInt("idle", 15),
+            saveDir = File(prefs.get("saveDir", defaultSaveDir().absolutePath)),
+        ),
+        persistSettings = { s ->
+            prefs.putInt("port", s.port)
+            prefs.putInt("idle", s.idleMinutes)
+            prefs.put("saveDir", s.saveDir.absolutePath)
+        },
+    )
+
+    override val canChooseFolder: Boolean = true
+
+    override val state: StateFlow<HostState> = coordinator.snapshot
+        .map { it.toUi() }
+        .stateIn(scope, SharingStarted.Eagerly, coordinator.snapshot.value.toUi())
+
+    override fun startSend() {
+        scope.launch {
+            val sources = pickFiles()
+            if (sources.isEmpty()) return@launch
+            if (coordinator.snapshot.value.phase != ServerPhase.STOPPED) {
+                coordinator.addFiles(sources)
+            } else {
+                coordinator.start(HostMode.SEND, sources)
+            }
+        }
+    }
+
+    override fun addFiles() {
+        scope.launch {
+            val sources = pickFiles()
+            if (sources.isNotEmpty()) coordinator.addFiles(sources)
+        }
+    }
+
+    override fun startReceive() {
+        scope.launch { coordinator.start(HostMode.RECEIVE) }
+    }
+
+    override fun stop() {
+        scope.launch { coordinator.stop() }
+    }
+
+    override fun removeFile(id: String) = coordinator.removeFile(id)
+
+    override fun cancelTransfer(id: String) = coordinator.cancelTransfer(id)
+
+    override fun copy(text: String) {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+    }
+
+    override fun saveSettings(port: Int, idleMinutes: Int) = coordinator.updateSettings(port, idleMinutes)
+
+    override fun chooseSaveFolder() {
+        scope.launch {
+            val current = coordinator.snapshot.value.settings
+            val picked = withContext(Dispatchers.Swing) {
+                val chooser = JFileChooser(current.saveDir.takeIf { it.isDirectory } ?: File(System.getProperty("user.home")))
+                chooser.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                chooser.dialogTitle = "Wybierz folder zapisu"
+                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+            }
+            if (picked != null) coordinator.updateSettings(current.port, current.idleMinutes, picked)
+        }
+    }
+
+    override fun dismissNotice() = coordinator.dismissNotice()
+
+    override fun qr(text: String): Array<BooleanArray> = QrEncoder.encode(text)
+
+    /** Stops the server before the window closes. */
+    fun shutdown() {
+        runBlocking { withTimeoutOrNull(3_000) { coordinator.stop() } }
+        coordinator.close()
+    }
+
+    private suspend fun pickFiles(): List<FileSource> = withContext(Dispatchers.Swing) {
+        val dialog = FileDialog(null as Frame?, "Wybierz pliki do udostępnienia", FileDialog.LOAD)
+        dialog.isMultipleMode = true
+        dialog.isVisible = true
+        dialog.files.filter { it.isFile }.map { JavaFileSource(it) }
+    }
+
+    private companion object {
+        fun defaultSaveDir(): File {
+            val home = File(System.getProperty("user.home"))
+            val downloads = File(home, "Downloads")
+            return File(if (downloads.isDirectory) downloads else home, "OrangeDrop")
+        }
+    }
+}

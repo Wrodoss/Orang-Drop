@@ -1,0 +1,51 @@
+package app.orangedrop.android
+
+import app.orangedrop.core.HostMode
+import app.orangedrop.core.HostSnapshot
+import app.orangedrop.core.ServerPhase
+import app.orangedrop.core.TransferDirection
+import app.orangedrop.core.TransferInfo
+import app.orangedrop.core.TransferStatus
+import app.orangedrop.ui.HostState
+import app.orangedrop.ui.UiFile
+import app.orangedrop.ui.UiMode
+import app.orangedrop.ui.UiSettings
+import app.orangedrop.ui.UiStatus
+import app.orangedrop.ui.UiTransfer
+
+fun TransferInfo.toUi() = UiTransfer(
+    id = id,
+    name = name,
+    upload = direction == TransferDirection.UPLOAD,
+    total = totalBytes,
+    done = doneBytes,
+    speed = speedBytesPerSec,
+    etaSeconds = etaSeconds,
+    status = when (status) {
+        TransferStatus.ACTIVE -> UiStatus.ACTIVE
+        TransferStatus.DONE -> UiStatus.DONE
+        TransferStatus.FAILED -> UiStatus.FAILED
+        TransferStatus.CANCELLED -> UiStatus.CANCELLED
+    },
+    message = message,
+)
+
+fun HostSnapshot.toUi(saveFolderLabel: String) = HostState(
+    starting = phase == ServerPhase.STARTING,
+    running = phase == ServerPhase.RUNNING,
+    mode = when (mode) {
+        HostMode.SEND -> UiMode.SEND
+        HostMode.RECEIVE -> UiMode.RECEIVE
+        null -> null
+    },
+    address = status.url?.removePrefix("http://"),
+    joinUrl = status.joinUrl,
+    pin = status.pin,
+    devices = status.connectedDevices,
+    files = files.map { UiFile(it.id, it.name, it.size) },
+    active = active.map { it.toUi() },
+    history = history.map { it.toUi() },
+    network = networkIp,
+    settings = UiSettings(settings.port, settings.idleMinutes, saveFolderLabel),
+    notice = notice,
+)

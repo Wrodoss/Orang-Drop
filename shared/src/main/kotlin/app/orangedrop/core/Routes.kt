@@ -211,7 +211,7 @@ internal fun Application.orangeModule(core: ServerCore) {
             try {
                 val saved = store.save(name, call.receiveChannel(), declared, handle)
                 handle.complete()
-                core.emit(ServerEvent.FileReceived(saved.file.name, saved.sizeBytes))
+                core.emit(ServerEvent.FileReceived(saved.file.name, saved.sizeBytes, saved.file, saved.relativePath))
                 call.respondJson(HttpStatusCode.Created, SavedDto(saved.file.name, saved.sizeBytes))
             } catch (e: UploadException) {
                 if (e is UploadException.Cancelled) handle.abort() else handle.fail(e.message ?: "error")

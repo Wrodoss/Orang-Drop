@@ -18,7 +18,8 @@ sealed class UploadException(message: String) : Exception(message) {
     class Cancelled : UploadException("cancelled")
 }
 
-data class SavedUpload(val file: File, val sizeBytes: Long)
+/** [relativePath] uses "/" and is relative to the save folder, e.g. "Trip/Day 1/a.jpg". */
+data class SavedUpload(val file: File, val sizeBytes: Long, val relativePath: String)
 
 /**
  * Streams an upload straight to disk in 256 KiB chunks (never buffering the whole file),
@@ -77,7 +78,9 @@ class UploadStore(
 
             val finalFile = withContext(Dispatchers.IO) { moveUnique(tmp, dir, target.name) }
             moved = true
-            return SavedUpload(finalFile, total)
+            val relative = root.canonicalFile.toPath().relativize(finalFile.canonicalFile.toPath())
+                .toString().replace('\\', '/')
+            return SavedUpload(finalFile, total, relative)
         } finally {
             if (!moved) tmp.delete()
         }

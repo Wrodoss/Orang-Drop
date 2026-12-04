@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.OrangeDrop" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#212121</item>
+        <item name="android:navigationBarColor">#212121</item>
+        <item name="android:windowBackground">#212121</item>
+    </style>
+</resources>

@@ -15,5 +15,7 @@ dependencyResolutionManagement {
     }
 }
 
-include(":shared")
-// :android (step 3) and :desktop (step 4) are added later.
+include(":shared")   // server core (JVM): Ktor, auth, transfers, session coordinator
+include(":ui")       // Compose Multiplatform screens used by both apps
+include(":android")  // APK
+include(":desktop")  // Windows EXE

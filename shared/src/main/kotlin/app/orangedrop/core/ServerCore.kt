@@ -9,7 +9,12 @@ sealed interface ServerEvent {
     /** Another device opened the page and passed authentication. */
     data class DeviceJoined(val label: String, val address: String, val viaQr: Boolean) : ServerEvent
 
-    data class FileReceived(val name: String, val sizeBytes: Long) : ServerEvent
+    data class FileReceived(
+        val name: String,
+        val sizeBytes: Long,
+        val file: java.io.File,
+        val relativePath: String,
+    ) : ServerEvent
 
     /** The PIN was replaced because of too many wrong guesses. */
     data object PinRotated : ServerEvent

@@ -13,6 +13,7 @@ dependencies {
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.default.headers)
     implementation(libs.serialization.json)
+    implementation(libs.zxing.core)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.ktor.server.test.host)

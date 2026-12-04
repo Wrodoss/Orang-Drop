@@ -1,0 +1,106 @@
+package app.orangedrop.android
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import app.orangedrop.core.FileSource
+import app.orangedrop.core.HostCoordinator
+import app.orangedrop.core.HostMode
+import app.orangedrop.core.QrEncoder
+import app.orangedrop.core.ServerPhase
+import app.orangedrop.ui.HostController
+import app.orangedrop.ui.HostState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class AndroidHostController(
+    private val app: Application,
+    private val scope: CoroutineScope,
+    private val coordinator: HostCoordinator,
+) : HostController {
+
+    private val saveLabel = "Pobrane/OrangeDrop"
+
+    override val canChooseFolder: Boolean = false
+
+    override val state: StateFlow<HostState> = coordinator.snapshot
+        .map { it.toUi(saveLabel) }
+        .stateIn(scope, SharingStarted.Eagerly, coordinator.snapshot.value.toUi(saveLabel))
+
+    @Volatile
+    private var pickFiles: (() -> Unit)? = null
+
+    fun attach(pickFiles: () -> Unit) {
+        this.pickFiles = pickFiles
+    }
+
+    fun detach() {
+        pickFiles = null
+    }
+
+    override fun startSend() {
+        pickFiles?.invoke()
+    }
+
+    override fun addFiles() {
+        pickFiles?.invoke()
+    }
+
+    /** Called by the activity with the result of the system file picker. */
+    fun onFilesPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val sources: List<FileSource> = uris.mapNotNull { ContentUriSource.from(app.contentResolver, it) }
+        if (sources.isEmpty()) return
+        if (coordinator.snapshot.value.phase != ServerPhase.STOPPED) {
+            coordinator.addFiles(sources)
+        } else {
+            launchSession(HostMode.SEND, sources)
+        }
+    }
+
+    override fun startReceive() {
+        launchSession(HostMode.RECEIVE, emptyList())
+    }
+
+    private fun launchSession(mode: HostMode, sources: List<FileSource>) {
+        scope.launch {
+            val service = Intent(app, ServerService::class.java)
+            ContextCompat.startForegroundService(app, service)
+            val started = coordinator.start(mode, sources)
+            if (!started && coordinator.snapshot.value.phase == ServerPhase.STOPPED) {
+                app.stopService(service)
+            }
+        }
+    }
+
+    override fun stop() {
+        scope.launch { coordinator.stop() }
+    }
+
+    override fun removeFile(id: String) = coordinator.removeFile(id)
+
+    override fun cancelTransfer(id: String) = coordinator.cancelTransfer(id)
+
+    override fun copy(text: String) {
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("OrangeDrop", text))
+    }
+
+    override fun saveSettings(port: Int, idleMinutes: Int) = coordinator.updateSettings(port, idleMinutes)
+
+    override fun chooseSaveFolder() {
+        // The save folder is fixed to Downloads/OrangeDrop on Android.
+    }
+
+    override fun dismissNotice() = coordinator.dismissNotice()
+
+    override fun qr(text: String): Array<BooleanArray> = QrEncoder.encode(text)
+}

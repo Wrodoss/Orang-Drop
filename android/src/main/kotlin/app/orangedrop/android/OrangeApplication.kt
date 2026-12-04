@@ -1,0 +1,35 @@
+package app.orangedrop.android
+
+import android.app.Application
+import app.orangedrop.core.HostCoordinator
+import app.orangedrop.core.HostSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+/** Process-wide owner of the session, so the activity and the foreground service share one server. */
+class OrangeApplication : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    lateinit var coordinator: HostCoordinator
+        private set
+    lateinit var controller: AndroidHostController
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        val prefs = getSharedPreferences("orangedrop", MODE_PRIVATE)
+        val staging = (getExternalFilesDir(null) ?: filesDir).resolve("incoming").apply { mkdirs() }
+        val settings = HostSettings(
+            port = prefs.getInt("port", 8080),
+            idleMinutes = prefs.getInt("idle", 15),
+            saveDir = staging,
+        )
+        coordinator = HostCoordinator(
+            scope = scope,
+            initialSettings = settings,
+            persistSettings = { s -> prefs.edit().putInt("port", s.port).putInt("idle", s.idleMinutes).apply() },
+            onFileReceived = { received -> MediaStoreExport.export(this, received) },
+        )
+        controller = AndroidHostController(this, scope, coordinator)
+    }
+}

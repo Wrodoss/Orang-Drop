@@ -3,18 +3,42 @@
 Send files between an Android phone and a Windows PC over the local Wi-Fi.
 The receiving device only needs a browser. No account, no internet, no cloud.
 
-> **Status: steps 1–2 of 10.** The shared server core (`shared/`) and the receiver
-> web page (`web/`) exist. The Android app (step 3), Windows app (step 4) and the
-> APK/EXE workflows (step 8) are not written yet. **Nothing here has been compiled
-> or run yet** — see "Verification status".
+> **Status: steps 1–4 and 8 written** — server core, receiver page, shared Compose UI,
+> Android app and Windows app, plus CI that builds the APK and EXE.
+> Not yet compiled by the author: the first CI runs will show what needs fixing.
 
 ## Layout
 
 ```
-shared/   Kotlin/JVM core: Ktor CIO server, auth, uploads, downloads, transfer tracking
-web/      Receiver page (plain HTML/CSS/JS, bundled into the shared jar) + node tests
-.github/  CI (core tests now; APK/EXE builds in step 8)
+shared/    Kotlin/JVM core: Ktor CIO server, auth, uploads, downloads, transfers, HostCoordinator
+ui/        Compose Multiplatform screens (Android + Desktop) — one look on both
+android/   APK: foreground service, system file picker, export to Downloads/OrangeDrop
+desktop/   Windows app: bundled Java runtime, installer (.exe) and portable folder
+web/       Receiver page (plain HTML/CSS/JS, bundled into the shared jar) + node tests
+.github/   CI: core-tests.yml, build-android.yml, build-windows.yml
 ```
+
+## Getting the APK and EXE
+
+Push to GitHub, open **Actions**, pick the latest run of the workflow and download the artifact:
+
+- **Build Android APK** → `OrangeDrop-apk` (`OrangeDrop.apk`). Allow "install unknown apps", open it.
+- **Build Windows EXE** → `OrangeDrop-windows-installer` (`OrangeDrop-Setup.exe`) or
+  `OrangeDrop-windows-portable` (unzip, run `OrangeDrop.exe`). No Java needed.
+- Publishing a GitHub Release attaches the same files to the release automatically.
+- Every workflow can also be started by hand (**Run workflow**).
+
+On first start Windows Firewall asks whether OrangeDrop may use the network: allow **private networks**.
+The Android APK is signed with the key in `android/orangedrop.jks` so new builds install over old ones.
+
+## Using it
+
+- **Phone → computer:** phone: *Wyślij pliki* → pick files. Computer: open the shown address in a
+  browser and type the code. Download from the page.
+- **Computer → phone:** computer: *Odbieraj pliki*. Phone: scan the QR code, choose files on the page.
+  Files land in the folder chosen in settings (Windows) or `Downloads/OrangeDrop` (Android).
+- **Phone → phone:** one phone shares, the other scans the QR code with its camera.
+All devices must be on the same Wi-Fi.
 
 ## How a session works
 
@@ -51,8 +75,13 @@ A Gradle wrapper is not committed (it needs a binary jar); run `gradle wrapper` 
 
 ## Verification status
 
-- `web/util.js`: node unit tests pass; `web/app.js` passes `node --check`.
-- `shared/` (Kotlin): written against Ktor 3.2.x / Kotlin 2.2 but **not compiled** — the
-  authoring environment had no Gradle or network. First CI run will likely surface a few
-  compile errors; fix those before moving on.
-- The web page has not been opened in a real browser yet.
+- `shared/`: compiles and its tests ran green in CI (before the host/coordinator additions).
+- `web/`: node tests pass; the page has not been opened in a real browser yet.
+- `ui/`, `android/`, `desktop/`, `HostCoordinator`: written without a compiler — expect a few CI fixes.
+- Not tried on real devices yet: foreground service behaviour, file picker, Windows firewall prompt.
+
+## Known limits
+
+- No folder sharing from Android yet (single files only); folder upload to the receiver works.
+- "Download all" in the browser starts the downloads one by one (no zip yet).
+- Transfer history lives in memory (cleared when the app closes).
