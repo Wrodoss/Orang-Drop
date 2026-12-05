@@ -9,6 +9,7 @@ import app.orangedrop.core.QrEncoder
 import app.orangedrop.core.ServerPhase
 import app.orangedrop.ui.HostController
 import app.orangedrop.ui.HostState
+import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Toolkit
@@ -74,6 +75,16 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
         scope.launch { coordinator.start(HostMode.RECEIVE) }
     }
 
+    override fun connectRemote(address: String, pin: String) {
+        scope.launch { coordinator.connectRemote(address, pin) }
+    }
+
+    override fun disconnectRemote() {
+        scope.launch { coordinator.disconnectRemote() }
+    }
+
+    override fun downloadRemote(ids: List<String>) = coordinator.downloadRemote(ids)
+
     override fun stop() {
         scope.launch { coordinator.stop() }
     }
@@ -101,13 +112,30 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
         }
     }
 
+    override fun openSaveFolder() {
+        scope.launch(Dispatchers.IO) {
+            val dir = coordinator.snapshot.value.settings.saveDir
+            try {
+                dir.mkdirs()
+                Desktop.getDesktop().open(dir)
+            } catch (e: Exception) {
+                // Desktop integration unavailable; nothing else to do.
+            }
+        }
+    }
+
     override fun dismissNotice() = coordinator.dismissNotice()
 
     override fun qr(text: String): Array<BooleanArray> = QrEncoder.encode(text)
 
     /** Stops the server before the window closes. */
     fun shutdown() {
-        runBlocking { withTimeoutOrNull(3_000) { coordinator.stop() } }
+        runBlocking {
+            withTimeoutOrNull(3_000) {
+                coordinator.disconnectRemote()
+                coordinator.stop()
+            }
+        }
         coordinator.close()
     }
 

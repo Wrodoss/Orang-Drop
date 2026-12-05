@@ -45,8 +45,9 @@ class ServerService : Service() {
         var sawSession = false
         watcher = orange.scope.launch {
             orange.coordinator.snapshot.collect { snap ->
-                if (snap.phase != ServerPhase.STOPPED) sawSession = true
-                if (sawSession && snap.phase == ServerPhase.STOPPED) {
+                val busy = snap.phase != ServerPhase.STOPPED || snap.remote != null
+                if (busy) sawSession = true
+                if (sawSession && !busy) {
                     stopSelf()
                 } else {
                     manager.notify(NOTIFICATION_ID, buildNotification(snap))
@@ -100,12 +101,15 @@ class ServerService : Service() {
             Intent(this, ServerService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = when (snap.mode) {
-            HostMode.SEND -> "Udostępnianie plików"
-            HostMode.RECEIVE -> "Odbieranie plików"
-            null -> "OrangeDrop"
+        val remote = snap.remote
+        val title = when {
+            remote != null -> "Odbieranie plików"
+            snap.mode == HostMode.SEND -> "Udostępnianie plików"
+            snap.mode == HostMode.RECEIVE -> "Odbieranie plików"
+            else -> "OrangeDrop"
         }
         val text = when {
+            remote != null -> if (remote.connecting) "Łączenie…" else "Połączono z " + remote.address
             snap.phase == ServerPhase.STARTING -> "Uruchamianie…"
             snap.status.url != null ->
                 snap.status.url!!.removePrefix("http://") + " · połączone urządzenia: " + snap.status.connectedDevices

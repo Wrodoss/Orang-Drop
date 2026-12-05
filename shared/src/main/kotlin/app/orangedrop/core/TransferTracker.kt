@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** Seen from the device running the code: DOWNLOAD = bytes leave this device, UPLOAD = bytes arrive on it. */
 enum class TransferDirection { DOWNLOAD, UPLOAD }
 
 enum class TransferStatus { ACTIVE, DONE, FAILED, CANCELLED }

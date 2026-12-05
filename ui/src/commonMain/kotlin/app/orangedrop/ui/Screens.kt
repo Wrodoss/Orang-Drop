@@ -1,6 +1,8 @@
 package app.orangedrop.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,10 +80,10 @@ fun HomeScreen(state: HostState, controller: HostController, nav: AppNav) {
         }
         BigAction(
             "Odbieraj pliki",
-            "Przyjmuj pliki z innego urządzenia\nZapis: ${state.settings.saveFolderLabel}",
+            "Wpisz adres i kod z urządzenia, które wysyła\nZapis: ${state.settings.saveFolderLabel}",
             primary = false,
             enabled = online,
-        ) { controller.startReceive() }
+        ) { nav.open(Screen.CONNECT) }
 
         if (state.history.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -99,96 +101,262 @@ fun HomeScreen(state: HostState, controller: HostController, nav: AppNav) {
 fun SessionScreen(state: HostState, controller: HostController) {
     val sending = state.mode == UiMode.SEND
     var copied by remember { mutableStateOf<String?>(null) }
+    val received = state.history.filter { it.upload }.take(8)
 
-    ScreenColumn {
-        Header(if (sending) "Udostępnianie" else "Odbieranie") {
-            StatusPill(if (state.running) "Serwer działa" else "Uruchamianie…", state.running)
-        }
+    // The stop button lives in a bar that never scrolls away, so it is always reachable.
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Header(if (sending) "Wysyłanie plików" else "Odbieranie plików") {
+                StatusPill(if (state.running) "Serwer działa" else "Uruchamianie…", state.running)
+            }
 
-        state.notice?.let { Notice(it, controller::dismissNotice) }
+            state.notice?.let { Notice(it, controller::dismissNotice) }
 
-        if (state.address != null && state.pin != null) {
-            Panel {
-                Text("Na drugim urządzeniu otwórz w przeglądarce:", color = OrangeColors.Muted, fontSize = 14.sp)
-                VSpace(6.dp)
-                Text(state.address, color = OrangeColors.OrangeSoft, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                VSpace(14.dp)
-                Text("i wpisz kod:", color = OrangeColors.Muted, fontSize = 14.sp)
-                VSpace(2.dp)
-                Text(formatPin(state.pin), color = OrangeColors.Orange, fontSize = 40.sp, fontWeight = FontWeight.Bold)
-                VSpace(12.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(if (copied == "address") "Skopiowano" else "Kopiuj adres") {
-                        controller.copy("http://${state.address}")
-                        copied = "address"
+            if (state.address != null && state.pin != null) {
+                Panel {
+                    Text(
+                        if (sending) "Na drugim urządzeniu otwórz w przeglądarce:"
+                        else "Na urządzeniu, z którego wysyłasz pliki, otwórz w przeglądarce:",
+                        color = OrangeColors.Muted,
+                        fontSize = 14.sp,
+                    )
+                    VSpace(6.dp)
+                    Text(state.address, color = OrangeColors.OrangeSoft, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                    VSpace(14.dp)
+                    Text("i wpisz kod:", color = OrangeColors.Muted, fontSize = 14.sp)
+                    VSpace(2.dp)
+                    Text(formatPin(state.pin), color = OrangeColors.Orange, fontSize = 40.sp, fontWeight = FontWeight.Bold)
+                    VSpace(12.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryButton(if (copied == "address") "Skopiowano" else "Kopiuj adres") {
+                            controller.copy("http://${state.address}")
+                            copied = "address"
+                        }
+                        SecondaryButton(if (copied == "pin") "Skopiowano" else "Kopiuj kod") {
+                            controller.copy(state.pin)
+                            copied = "pin"
+                        }
                     }
-                    SecondaryButton(if (copied == "pin") "Skopiowano" else "Kopiuj kod") {
-                        controller.copy(state.pin)
-                        copied = "pin"
+                }
+
+                if (state.joinUrl != null) {
+                    val matrix = remember(state.joinUrl) { controller.qr(state.joinUrl) }
+                    Panel {
+                        Text("Albo zeskanuj aparatem drugiego urządzenia", color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
+                        Text("Kod QR loguje bez wpisywania kodu.", color = OrangeColors.Muted, fontSize = 13.sp)
+                        VSpace(12.dp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { QrView(matrix) }
                     }
                 }
             }
 
-            if (state.joinUrl != null) {
-                val matrix = remember(state.joinUrl) { controller.qr(state.joinUrl) }
+            Panel {
+                Text("Połączone urządzenia: ${state.devices}", color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
+                Text("Wszystkie urządzenia muszą być w tej samej sieci Wi-Fi.", color = OrangeColors.Muted, fontSize = 13.sp)
+            }
+
+            if (sending) {
                 Panel {
-                    Text("Albo zeskanuj aparatem drugiego urządzenia", color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
-                    Text("Kod QR loguje bez wpisywania kodu.", color = OrangeColors.Muted, fontSize = 13.sp)
+                    SectionTitle("Udostępnione pliki")
+                    VSpace(10.dp)
+                    if (state.files.isEmpty()) {
+                        Text("Brak plików. Dodaj pliki, żeby pojawiły się na drugim urządzeniu.", color = OrangeColors.Muted, fontSize = 14.sp)
+                    } else {
+                        SpacedColumn(gap = 8.dp) {
+                            state.files.forEach { file -> FileRow(file, "Usuń") { controller.removeFile(file.id) } }
+                        }
+                    }
                     VSpace(12.dp)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { QrView(matrix) }
+                    PrimaryButton("Dodaj pliki") { controller.addFiles() }
                 }
+            } else {
+                Panel {
+                    SectionTitle("Jak wysłać pliki tutaj")
+                    VSpace(8.dp)
+                    Text("1. Na drugim urządzeniu otwórz adres z góry w przeglądarce albo zeskanuj kod QR.", color = OrangeColors.Muted, fontSize = 14.sp)
+                    VSpace(4.dp)
+                    Text("2. Wybierz lub upuść pliki na stronie, która się otworzy.", color = OrangeColors.Muted, fontSize = 14.sp)
+                    VSpace(4.dp)
+                    Text("3. Pliki pojawią się niżej i zapiszą się w: ${state.settings.saveFolderLabel}", color = OrangeColors.Muted, fontSize = 14.sp)
+                    VSpace(12.dp)
+                    SecondaryButton("Otwórz folder zapisu") { controller.openSaveFolder() }
+                }
+            }
+
+            if (state.active.isNotEmpty()) {
+                SectionTitle("Trwa przesyłanie")
+                SpacedColumn(gap = 8.dp) {
+                    state.active.forEach { t -> TransferRow(t) { controller.cancelTransfer(t.id) } }
+                }
+            }
+
+            if (!sending) {
+                SectionTitle("Odebrane pliki")
+                if (received.isEmpty()) {
+                    Panel { Text("Czekam na pliki…", color = OrangeColors.Muted, fontSize = 14.sp) }
+                } else {
+                    SpacedColumn(gap = 8.dp) { received.forEach { TransferRow(it, null) } }
+                }
+            } else if (state.history.isNotEmpty()) {
+                SectionTitle("Zakończone")
+                SpacedColumn(gap = 8.dp) { state.history.take(5).forEach { TransferRow(it, null) } }
+            }
+        }
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(OrangeColors.Background)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            DangerButton(
+                if (sending) "Zatrzymaj udostępnianie" else "Zatrzymaj odbieranie",
+                Modifier.fillMaxWidth(),
+            ) { controller.stop() }
+        }
+    }
+}
+
+@Composable
+fun ConnectScreen(state: HostState, controller: HostController, nav: AppNav) {
+    val connecting = state.remote?.connecting == true
+
+    ScreenColumn {
+        Header("Odbieranie") { LinkButton("Wróć") { nav.back() } }
+
+        state.notice?.let { Notice(it, controller::dismissNotice) }
+
+        Panel {
+            SectionTitle("Połącz z urządzeniem, które wysyła")
+            VSpace(4.dp)
+            Text(
+                "Na drugim urządzeniu wybierz „Wyślij pliki”. Przepisz stamtąd adres i kod.",
+                color = OrangeColors.Muted,
+                fontSize = 14.sp,
+            )
+            VSpace(12.dp)
+            OutlinedTextField(
+                value = nav.connectAddress,
+                onValueChange = { nav.connectAddress = it.take(120) },
+                label = { Text("Adres, np. 192.168.1.23:8080") },
+                singleLine = true,
+                enabled = !connecting,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            VSpace(10.dp)
+            OutlinedTextField(
+                value = nav.connectPin,
+                onValueChange = { nav.connectPin = it.filter(Char::isDigit).take(6) },
+                label = { Text("Kod (6 cyfr)") },
+                singleLine = true,
+                enabled = !connecting,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            VSpace(14.dp)
+            PrimaryButton(if (connecting) "Łączenie…" else "Połącz", Modifier.fillMaxWidth()) {
+                if (!connecting) controller.connectRemote(nav.connectAddress, nav.connectPin)
             }
         }
 
         Panel {
+            SectionTitle("Albo odwrotnie")
+            VSpace(4.dp)
             Text(
-                "Połączone urządzenia: ${state.devices}",
-                color = OrangeColors.Text,
-                fontWeight = FontWeight.SemiBold,
+                "Pokaż swój adres i kod. Drugie urządzenie wyśle pliki do Ciebie przez przeglądarkę.",
+                color = OrangeColors.Muted,
+                fontSize = 14.sp,
             )
-            Text("Wszystkie urządzenia muszą być w tej samej sieci Wi-Fi.", color = OrangeColors.Muted, fontSize = 13.sp)
+            VSpace(12.dp)
+            SecondaryButton("Pokaż mój adres i kod") { controller.startReceive() }
         }
+    }
+}
 
-        if (sending) {
+@Composable
+fun RemoteScreen(state: HostState, controller: HostController, nav: AppNav) {
+    val remote = state.remote ?: return
+    val received = state.history.filter { it.upload }.take(8)
+
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Header("Odbieranie plików") { StatusPill("Połączono", true) }
+
+            state.notice?.let { Notice(it, controller::dismissNotice) }
+
             Panel {
-                SectionTitle("Udostępnione pliki")
-                VSpace(10.dp)
-                if (state.files.isEmpty()) {
-                    Text("Brak plików. Dodaj pliki, żeby pojawiły się na drugim urządzeniu.", color = OrangeColors.Muted, fontSize = 14.sp)
-                } else {
-                    SpacedColumn(gap = 8.dp) {
-                        state.files.forEach { file -> FileRow(file, "Usuń") { controller.removeFile(file.id) } }
+                Text("Połączono z ${remote.address}", color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
+                Text("Pliki zapiszą się w: ${state.settings.saveFolderLabel}", color = OrangeColors.Muted, fontSize = 13.sp)
+            }
+
+            if (!remote.canDownload) {
+                Panel {
+                    Text(
+                        "To urządzenie nic nie wysyła, bo samo czeka na pliki. Rozłącz się i wybierz „Pokaż mój adres i kod”, albo na tamtym urządzeniu wybierz „Wyślij pliki”.",
+                        color = OrangeColors.Muted,
+                        fontSize = 14.sp,
+                    )
+                }
+            } else {
+                Panel {
+                    SectionTitle("Pliki do pobrania")
+                    VSpace(10.dp)
+                    if (remote.files.isEmpty()) {
+                        Text("Czekam na pliki… Drugie urządzenie jeszcze nic nie udostępniło.", color = OrangeColors.Muted, fontSize = 14.sp)
+                    } else {
+                        SpacedColumn(gap = 8.dp) {
+                            remote.files.forEach { file ->
+                                FileRow(file, "Pobierz", OrangeColors.Orange) { controller.downloadRemote(listOf(file.id)) }
+                            }
+                        }
+                        VSpace(12.dp)
+                        PrimaryButton("Pobierz wszystkie", Modifier.fillMaxWidth()) {
+                            controller.downloadRemote(remote.files.map { it.id })
+                        }
                     }
                 }
-                VSpace(12.dp)
-                PrimaryButton("Dodaj pliki") { controller.addFiles() }
             }
-        } else {
-            Panel {
-                SectionTitle("Odbierane pliki")
-                VSpace(6.dp)
-                Text("Zapis do: ${state.settings.saveFolderLabel}", color = OrangeColors.Muted, fontSize = 14.sp)
+
+            if (state.active.isNotEmpty()) {
+                SectionTitle("Trwa pobieranie")
+                SpacedColumn(gap = 8.dp) {
+                    state.active.forEach { t -> TransferRow(t) { controller.cancelTransfer(t.id) } }
+                }
             }
+
+            SectionTitle("Odebrane pliki")
+            if (received.isEmpty()) {
+                Panel { Text("Jeszcze nic nie pobrano.", color = OrangeColors.Muted, fontSize = 14.sp) }
+            } else {
+                SpacedColumn(gap = 8.dp) { received.forEach { TransferRow(it, null) } }
+            }
+            SecondaryButton("Otwórz folder zapisu") { controller.openSaveFolder() }
         }
 
-        if (state.active.isNotEmpty()) {
-            SectionTitle("Trwa przesyłanie")
-            SpacedColumn(gap = 8.dp) {
-                state.active.forEach { t -> TransferRow(t) { controller.cancelTransfer(t.id) } }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(OrangeColors.Background)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            DangerButton("Rozłącz", Modifier.fillMaxWidth()) {
+                controller.disconnectRemote()
+                nav.open(Screen.HOME)
             }
         }
-
-        if (state.history.isNotEmpty()) {
-            SectionTitle("Zakończone")
-            SpacedColumn(gap = 8.dp) {
-                state.history.take(5).forEach { TransferRow(it, null) }
-            }
-        }
-
-        DangerButton(
-            if (sending) "Zatrzymaj udostępnianie" else "Zatrzymaj odbieranie",
-            Modifier.fillMaxWidth(),
-        ) { controller.stop() }
     }
 }
 

@@ -1,6 +1,7 @@
 package app.orangedrop.android
 
 import android.app.Application
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -70,6 +71,22 @@ class AndroidHostController(
         launchSession(HostMode.RECEIVE, emptyList())
     }
 
+    override fun connectRemote(address: String, pin: String) {
+        scope.launch {
+            val service = Intent(app, ServerService::class.java)
+            ContextCompat.startForegroundService(app, service)
+            val connected = coordinator.connectRemote(address, pin)
+            val snap = coordinator.snapshot.value
+            if (!connected && snap.phase == ServerPhase.STOPPED && snap.remote == null) app.stopService(service)
+        }
+    }
+
+    override fun disconnectRemote() {
+        scope.launch { coordinator.disconnectRemote() }
+    }
+
+    override fun downloadRemote(ids: List<String>) = coordinator.downloadRemote(ids)
+
     private fun launchSession(mode: HostMode, sources: List<FileSource>) {
         scope.launch {
             val service = Intent(app, ServerService::class.java)
@@ -98,6 +115,14 @@ class AndroidHostController(
 
     override fun chooseSaveFolder() {
         // The save folder is fixed to Downloads/OrangeDrop on Android.
+    }
+
+    override fun openSaveFolder() {
+        try {
+            app.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            // No app can show the Downloads list; the files are still there.
+        }
     }
 
     override fun dismissNotice() = coordinator.dismissNotice()

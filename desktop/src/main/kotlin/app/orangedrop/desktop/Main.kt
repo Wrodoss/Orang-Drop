@@ -28,7 +28,7 @@ fun main() {
             },
             title = "OrangeDrop",
             icon = icon,
-            state = rememberWindowState(width = 520.dp, height = 880.dp),
+            state = rememberWindowState(width = 520.dp, height = 740.dp),
         ) {
             OrangeApp(controller, nav)
         }

@@ -23,6 +23,8 @@ fun OrangeApp(controller: HostController, nav: AppNav = remember { AppNav() }) {
                 Box(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
                     when {
                         state.running || state.starting -> SessionScreen(state, controller)
+                        state.remote?.connecting == false -> RemoteScreen(state, controller, nav)
+                        nav.screen == Screen.CONNECT -> ConnectScreen(state, controller, nav)
                         nav.screen == Screen.SETTINGS -> SettingsScreen(state, controller, nav)
                         nav.screen == Screen.HISTORY -> HistoryScreen(state, nav)
                         else -> HomeScreen(state, controller, nav)

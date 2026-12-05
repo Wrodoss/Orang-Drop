@@ -30,6 +30,14 @@ data class UiSettings(
     val saveFolderLabel: String = "",
 )
 
+/** This device is signed in to another one and can download from it. */
+data class UiRemote(
+    val address: String,
+    val connecting: Boolean,
+    val canDownload: Boolean,
+    val files: List<UiFile>,
+)
+
 data class HostState(
     val starting: Boolean = false,
     val running: Boolean = false,
@@ -45,6 +53,7 @@ data class HostState(
     /** Local IP of the current Wi-Fi/Ethernet network, null when offline. */
     val network: String? = null,
     val settings: UiSettings = UiSettings(),
+    val remote: UiRemote? = null,
     val notice: String? = null,
 )
 
@@ -55,7 +64,13 @@ interface HostController {
 
     /** Pick files, then start sharing them. */
     fun startSend()
+    /** Show our own address and code so another device can upload to us from its browser. */
     fun startReceive()
+
+    /** Sign in to a device that is sharing, using the address and code shown there. */
+    fun connectRemote(address: String, pin: String)
+    fun disconnectRemote()
+    fun downloadRemote(ids: List<String>)
     fun stop()
 
     /** Add more files to the running share. */
@@ -65,15 +80,23 @@ interface HostController {
     fun copy(text: String)
     fun saveSettings(port: Int, idleMinutes: Int)
     fun chooseSaveFolder()
+
+    /** Opens the folder where received files end up (Downloads on Android). */
+    fun openSaveFolder()
+
     fun dismissNotice()
     fun qr(text: String): Array<BooleanArray>
 }
 
-enum class Screen { HOME, SETTINGS, HISTORY }
+enum class Screen { HOME, CONNECT, SETTINGS, HISTORY }
 
 /** Tiny navigation state; the Android activity forwards the back button to [back]. */
 class AppNav {
     var screen by mutableStateOf(Screen.HOME)
+
+    /** Kept here so typed values survive switching between screens. */
+    var connectAddress by mutableStateOf("")
+    var connectPin by mutableStateOf("")
 
     fun open(target: Screen) {
         screen = target

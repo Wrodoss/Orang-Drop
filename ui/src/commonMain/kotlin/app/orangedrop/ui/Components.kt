@@ -193,7 +193,12 @@ fun FileBadge(name: String) {
 
 /** One file row: badge, name, size, and an optional action (remove). */
 @Composable
-fun FileRow(file: UiFile, actionLabel: String?, onAction: () -> Unit) {
+fun FileRow(
+    file: UiFile,
+    actionLabel: String?,
+    actionColor: Color = OrangeColors.Danger,
+    onAction: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -209,7 +214,7 @@ fun FileRow(file: UiFile, actionLabel: String?, onAction: () -> Unit) {
             Text(formatBytes(file.size), color = OrangeColors.Muted, fontSize = 13.sp)
         }
         if (actionLabel != null) {
-            TextButton(onClick = onAction) { Text(actionLabel, color = OrangeColors.Danger) }
+            TextButton(onClick = onAction) { Text(actionLabel, color = actionColor) }
         }
     }
 }

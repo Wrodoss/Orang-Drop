@@ -9,6 +9,7 @@ import app.orangedrop.core.TransferStatus
 import app.orangedrop.ui.HostState
 import app.orangedrop.ui.UiFile
 import app.orangedrop.ui.UiMode
+import app.orangedrop.ui.UiRemote
 import app.orangedrop.ui.UiSettings
 import app.orangedrop.ui.UiStatus
 import app.orangedrop.ui.UiTransfer
@@ -47,5 +48,8 @@ fun HostSnapshot.toUi(saveFolderLabel: String) = HostState(
     history = history.map { it.toUi() },
     network = networkIp,
     settings = UiSettings(settings.port, settings.idleMinutes, saveFolderLabel),
+    remote = remote?.let { r ->
+        UiRemote(r.address, r.connecting, r.canDownload, r.files.map { f -> UiFile(f.id, f.name, f.size) })
+    },
     notice = notice,
 )

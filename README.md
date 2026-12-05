@@ -35,9 +35,13 @@ The Android APK is signed with the key in `android/orangedrop.jks` so new builds
 
 - **Phone → computer:** phone: *Wyślij pliki* → pick files. Computer: open the shown address in a
   browser and type the code. Download from the page.
-- **Computer → phone:** computer: *Odbieraj pliki*. Phone: scan the QR code, choose files on the page.
+- **Receive in the app:** on the sending device choose *Wyślij pliki* (it shows an address and a code).
+  On the receiving device choose *Odbieraj pliki*, type that address and code, press *Połącz*, then
+  *Pobierz*. Works app-to-app (phone ↔ computer ↔ phone) with no browser needed.
+- **Receive via a browser:** on the receiving device choose *Odbieraj pliki* → *Pokaż mój adres i kod*.
+  The sender opens the address in any browser, types the code and uploads files from the page.
   Files land in the folder chosen in settings (Windows) or `Downloads/OrangeDrop` (Android).
-- **Phone → phone:** one phone shares, the other scans the QR code with its camera.
+- **Browser as receiver of a download:** open the sender's address in any browser and type the code (or scan its QR).
 All devices must be on the same Wi-Fi.
 
 ## How a session works
