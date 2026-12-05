@@ -25,7 +25,11 @@
     receiving: 'Pobieranie',
     uploadingNow: 'Wysyłanie na to urządzenie',
     noConnection: 'Brak połączenia z urządzeniem.',
-    summary: function (done, total) { return 'Wysłano ' + done + ' z ' + total; }
+    summary: function (done, total) { return 'Wysłano ' + done + ' z ' + total; },
+    askWaiting: 'Czekam, aż ktoś zatwierdzi na drugim urządzeniu…',
+    askDenied: 'Drugie urządzenie odrzuciło prośbę.',
+    askExpired: 'Nikt nie zatwierdził na czas. Spróbuj ponownie.',
+    askLocked: 'Za dużo prób. Spróbuj ponownie za chwilę.'
   };
 
   var CSRF = { 'X-OrangeDrop': '1' };
@@ -238,6 +242,57 @@
     lockTimer = setInterval(tick, 1000);
   }
 
+  /* ---------- ask for access (no code) ---------- */
+  var askTimer = null;
+  var askId = null;
+
+  function setAskMessage(text) {
+    var node = $('ask-msg');
+    node.hidden = !text;
+    node.textContent = text || '';
+  }
+
+  function stopAsking() {
+    clearTimeout(askTimer);
+    askId = null;
+    $('ask-access').disabled = false;
+    $('ask-cancel').hidden = true;
+  }
+
+  function pollAsk(id) {
+    if (askId !== id) return;
+    api('/api/request/' + encodeURIComponent(id)).then(function (res) {
+      if (askId !== id) return null;
+      if (res.status === 404) { stopAsking(); setAskMessage(T.askExpired); return null; }
+      return res.json().then(function (body) {
+        if (askId !== id) return;
+        if (body.status === 'approved') { stopAsking(); setAskMessage(''); poll(); }
+        else if (body.status === 'denied') { stopAsking(); setAskMessage(T.askDenied); }
+        else askTimer = setTimeout(function () { pollAsk(id); }, 1000);
+      });
+    }).catch(function () {
+      if (askId === id) askTimer = setTimeout(function () { pollAsk(id); }, 2000);
+    });
+  }
+
+  function askAccess() {
+    $('ask-access').disabled = true;
+    setAskMessage(T.askWaiting);
+    api('/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(function (res) {
+        if (res.status === 429) { stopAsking(); setAskMessage(T.askLocked); return null; }
+        if (!res.ok) throw new Error('http ' + res.status);
+        return res.json();
+      })
+      .then(function (body) {
+        if (!body) return;
+        askId = body.id;
+        $('ask-cancel').hidden = false;
+        pollAsk(body.id);
+      })
+      .catch(function () { stopAsking(); setAskMessage(T.noConnection); });
+  }
+
   /* ---------- uploads ---------- */
   var uploads = [];
   var uploadSeq = 0;
@@ -441,6 +496,8 @@
       if (clean.length === 6) submitPin();
     });
     $('pin-form').addEventListener('submit', function (e) { e.preventDefault(); submitPin(); });
+    $('ask-access').addEventListener('click', askAccess);
+    $('ask-cancel').addEventListener('click', function () { stopAsking(); setAskMessage(''); });
 
     $('pick-files').addEventListener('click', function () { $('input-files').click(); });
     $('pick-folder').addEventListener('click', function () { $('input-folder').click(); });

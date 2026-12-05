@@ -49,6 +49,10 @@ data class HostSnapshot(
     val networkIp: String? = null,
     val settings: HostSettings,
     val remote: RemoteSnapshot? = null,
+    /** Devices on the network that are sharing files right now (only filled while discovery is on). */
+    val devices: List<DiscoveredDevice> = emptyList(),
+    /** Devices asking this one for access, waiting for Allow / Deny. */
+    val requests: List<AccessRequest> = emptyList(),
     /** Short, user-facing message (Polish) about the last notable event. */
     val notice: String? = null,
 )
@@ -63,6 +67,8 @@ class HostCoordinator(
     initialSettings: HostSettings,
     private val persistSettings: (HostSettings) -> Unit = {},
     private val lan: LanProbe = SystemLanProbe,
+    /** How this device is called on other screens ("Pixel 8", "KOMPUTER-JAN"). */
+    private val deviceName: String = "Urządzenie",
     private val onFileReceived: suspend (ReceivedFile) -> Unit = {},
 ) {
     private val state = MutableStateFlow(HostSnapshot(settings = initialSettings))
@@ -83,6 +89,8 @@ class HostCoordinator(
     private val hostHistory = MutableStateFlow<List<TransferInfo>>(emptyList())
     private val pastHistory = MutableStateFlow<List<TransferInfo>>(emptyList())
     private val clientTracker = TransferTracker()
+    private val announcer = DiscoveryAnnouncer(scope)
+    private val listener = DiscoveryListener(scope, ownId = { announcer.instanceId })
 
     private val networkPoller: Job = scope.launch {
         while (isActive) {
@@ -90,6 +98,10 @@ class HostCoordinator(
             state.update { it.copy(networkIp = ip) }
             delay(NETWORK_POLL_MS)
         }
+    }
+
+    private val deviceCollector: Job = scope.launch {
+        listener.found.collect { found -> state.update { it.copy(devices = found) } }
     }
 
     private val transferMerger: Job = scope.launch {
@@ -116,26 +128,49 @@ class HostCoordinator(
             failStart("Nie można utworzyć folderu zapisu.")
             return false
         }
-        val config = ServerConfig(
+        val baseConfig = ServerConfig(
             port = settings.port,
             allowDownload = mode == HostMode.SEND,
             allowUpload = mode == HostMode.RECEIVE,
             saveDir = if (mode == HostMode.RECEIVE) settings.saveDir else null,
             idleTimeoutMs = settings.idleMinutes * 60_000L,
         )
-        val srv = OrangeServer(config, scope, lan = lan)
-        files.forEach { srv.shares.add(it) }
-        try {
-            srv.start()
-        } catch (e: ServerStartException) {
-            failStart(messageFor(e))
+        // Preferred port first, then 8080, then any free port: a busy port should not stop the user.
+        var started: OrangeServer? = null
+        var lastError: ServerStartException? = null
+        for (port in listOf(settings.port, 8080, 0).distinct()) {
+            val candidate = OrangeServer(baseConfig.copy(port = port), scope, lan = lan)
+            files.forEach { candidate.shares.add(it) }
+            try {
+                candidate.start()
+                started = candidate
+                break
+            } catch (e: ServerStartException.PortInUse) {
+                lastError = e
+            } catch (e: ServerStartException) {
+                failStart(messageFor(e))
+                return false
+            }
+        }
+        val srv = started
+        if (srv == null) {
+            failStart(messageFor(lastError ?: ServerStartException.NoNetwork()))
             return false
         }
         server = srv
         // Publish the running state right away; the collectors below only deliver later updates.
         val running = srv.status.value
-        state.update { it.copy(status = running, phase = running.phase, files = srv.shares.files.value) }
+        val fellBack = settings.port != 0 && running.port != settings.port
+        state.update {
+            it.copy(
+                status = running,
+                phase = running.phase,
+                files = srv.shares.files.value,
+                notice = if (fellBack) "Port ${settings.port} był zajęty, użyto ${running.port}." else null,
+            )
+        }
         observe(srv)
+        if (mode == HostMode.SEND && running.port != null) announcer.start(deviceName, running.port, sharing = true)
         true
     }
 
@@ -157,7 +192,35 @@ class HostCoordinator(
     // ---- connecting to another device ---------------------------------------------------------
 
     /** Signs in to another device by address + code (or a pasted join link). */
-    suspend fun connectRemote(rawAddress: String, pin: String): Boolean {
+    suspend fun connectRemote(rawAddress: String, pin: String): Boolean =
+        runConnect(rawAddress) { it.connect(rawAddress, pin) }
+
+    /** Signs in without a code: the other device's user taps Allow. */
+    suspend fun connectRemoteByApproval(rawAddress: String): Boolean =
+        runConnect(rawAddress) { it.connectByRequest(rawAddress, deviceName) }
+
+    /** Connects to a device from the discovery list with one tap. */
+    suspend fun connectDevice(deviceId: String): Boolean {
+        val device = state.value.devices.firstOrNull { it.id == deviceId } ?: return false
+        return connectRemoteByApproval("${device.host}:${device.port}")
+    }
+
+    /** Gives up waiting for the other device's approval. */
+    fun cancelConnect() {
+        remote?.cancelConnect()
+    }
+
+    /** Starts or stops listening for sharing devices (do it only while the receive screen is open). */
+    fun setDiscovering(on: Boolean) {
+        if (on) listener.start() else listener.stop()
+    }
+
+    /** The host's answer to a device that asked for access. */
+    fun answerAccess(id: String, allow: Boolean) {
+        server?.answerAccess(id, allow)
+    }
+
+    private suspend fun runConnect(rawAddress: String, attempt: suspend (RemoteClient) -> ConnectResult): Boolean {
         val client = RemoteClient(clientTracker)
         val allowed = mutex.withLock {
             if (server != null || remote != null) {
@@ -170,10 +233,10 @@ class HostCoordinator(
         if (!allowed) return false
 
         state.update { it.copy(remote = RemoteSnapshot(rawAddress.trim(), connecting = true), notice = null) }
-        val result = client.connect(rawAddress, pin)
+        val result = attempt(client)
         if (result !is ConnectResult.Ok) {
             mutex.withLock { if (remote === client) remote = null }
-            state.update { it.copy(remote = null, notice = messageFor(result)) }
+            state.update { it.copy(remote = null, notice = messageFor(result).ifEmpty { null }) }
             return false
         }
         state.update { it.copy(remote = RemoteSnapshot(result.address, connecting = false)) }
@@ -246,6 +309,9 @@ class HostCoordinator(
     fun close() {
         networkPoller.cancel()
         transferMerger.cancel()
+        deviceCollector.cancel()
+        announcer.stop()
+        listener.stop()
         remoteJob?.cancel()
     }
 
@@ -268,6 +334,7 @@ class HostCoordinator(
                 }
             },
             scope.launch { srv.shares.files.collect { f -> state.update { it.copy(files = f) } } },
+            scope.launch { srv.accessRequests.collect { r -> state.update { it.copy(requests = r) } } },
             scope.launch { srv.tracker.active.collect { a -> hostActive.value = a } },
             scope.launch { srv.tracker.history.collect { h -> hostHistory.value = h } },
             scope.launch {
@@ -297,6 +364,7 @@ class HostCoordinator(
         mutex.withLock {
             if (server !== srv) return
             server = null
+            announcer.stop()
             jobs.forEach { it.cancel() }
             jobs = emptyList()
             pastHistory.value = (srv.tracker.history.value + pastHistory.value).take(HISTORY_LIMIT)
@@ -314,6 +382,7 @@ class HostCoordinator(
                     mode = null,
                     status = ServerStatus(lastStopReason = reason),
                     files = emptyList(),
+                    requests = emptyList(),
                     notice = message ?: it.notice,
                 )
             }
@@ -378,6 +447,9 @@ class HostCoordinator(
         ConnectResult.Unreachable ->
             "Nie można połączyć się. Sprawdź adres i czy oba urządzenia są w tej samej sieci Wi-Fi."
         ConnectResult.NotOrangeDrop -> "Pod tym adresem nie działa OrangeDrop."
+        ConnectResult.Denied -> "Drugie urządzenie odrzuciło prośbę o dostęp."
+        ConnectResult.TimedOut -> "Nikt nie zatwierdził na czas. Spróbuj ponownie."
+        ConnectResult.Cancelled -> ""
     }
 
     private companion object {

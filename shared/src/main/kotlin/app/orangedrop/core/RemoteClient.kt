@@ -9,8 +9,11 @@ import java.net.URL
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -20,15 +23,22 @@ import kotlinx.serialization.json.longOrNull
 
 data class RemoteFile(val id: String, val name: String, val size: Long)
 
-data class RemoteTarget(val host: String, val port: Int, val joinToken: String?) {
-    val baseUrl: String get() = "http://$host:$port"
+/** [portExplicit] is false when the user typed no port; then 80 is tried first and 8080 as a fallback. */
+data class RemoteTarget(
+    val host: String,
+    val port: Int,
+    val joinToken: String?,
+    val portExplicit: Boolean = true,
+) {
+    val baseUrl: String get() = if (port == 80) "http://$host" else "http://$host:$port"
+    val display: String get() = if (port == 80) host else "$host:$port"
 }
 
 object RemoteAddress {
     private val TOKEN = Regex("^[A-Za-z0-9_-]{16,100}$")
 
     /**
-     * Accepts "192.168.1.23", "192.168.1.23:8080", "http://192.168.1.23:8080" or a full join link
+     * Accepts "192.168.1.23" (port 80, then 8080), "192.168.1.23:8080", "http://192.168.1.23:8080" or a full join link
      * ("http://192.168.1.23:8080/j/<token>"). Only private/local IP addresses are allowed, so the app
      * never talks to the internet. Returns null for anything unusable.
      */
@@ -46,6 +56,7 @@ object RemoteAddress {
         val portText = authority.substringAfterLast(':', "")
         if (host.isEmpty() || host.contains(':')) return null
         val port = if (portText.isEmpty()) DEFAULT_PORT else (portText.toIntOrNull() ?: return null)
+        val portExplicit = portText.isNotEmpty()
         if (port !in 1..65535) return null
         if (!PrivateNetwork.isAllowedClient(host)) return null
 
@@ -55,10 +66,11 @@ object RemoteAddress {
             if (!TOKEN.matches(candidate)) return null
             token = candidate
         }
-        return RemoteTarget(host, port, token)
+        return RemoteTarget(host, port, token, portExplicit)
     }
 
-    const val DEFAULT_PORT = 8080
+    const val DEFAULT_PORT = 80
+    const val FALLBACK_PORT = 8080
 }
 
 sealed interface ConnectResult {
@@ -68,6 +80,9 @@ sealed interface ConnectResult {
     data object WrongPin : ConnectResult
     data object InvalidLink : ConnectResult
     data class Locked(val retryAfterSeconds: Long) : ConnectResult
+    data object Denied : ConnectResult
+    data object TimedOut : ConnectResult
+    data object Cancelled : ConnectResult
     data object Unreachable : ConnectResult
     data object NotOrangeDrop : ConnectResult
 }
@@ -104,36 +119,122 @@ class RemoteClient(private val tracker: TransferTracker) {
     @Volatile
     private var session: Session? = null
 
+    @Volatile
+    private var cancelRequested = false
+
+    /** Signs in with the code (or a pasted join link). */
     suspend fun connect(rawAddress: String, pin: String): ConnectResult = withContext(Dispatchers.IO) {
+        cancelRequested = false
         val target = RemoteAddress.parse(rawAddress) ?: return@withContext ConnectResult.InvalidAddress
         val digits = pin.filter { it.isDigit() }
         if (target.joinToken == null && digits.length < 4) return@withContext ConnectResult.NeedsCode
-        val base = target.baseUrl
-        try {
-            var cookie: String? = null
-            if (target.joinToken != null) {
-                val reply = request("$base/j/${target.joinToken}")
-                if (reply.code != 302) return@withContext ConnectResult.NotOrangeDrop
-                if (reply.header("Location") == "/") cookie = cookieFrom(reply)
+        firstReachable(target) { t -> connectWithCode(t, digits) }
+    }
+
+    /**
+     * Signs in without a code: asks the other device for access and waits until its user taps Allow.
+     * Gives up after about a minute and a half, or when [cancelConnect] is called.
+     */
+    suspend fun connectByRequest(rawAddress: String, deviceName: String): ConnectResult = withContext(Dispatchers.IO) {
+        cancelRequested = false
+        val target = RemoteAddress.parse(rawAddress) ?: return@withContext ConnectResult.InvalidAddress
+        firstReachable(target) { t -> requestAndWait(t, deviceName) }
+    }
+
+    fun cancelConnect() {
+        cancelRequested = true
+    }
+
+    private suspend fun firstReachable(
+        target: RemoteTarget,
+        attempt: suspend (RemoteTarget) -> ConnectResult,
+    ): ConnectResult {
+        val ports = if (target.portExplicit) listOf(target.port) else listOf(RemoteAddress.DEFAULT_PORT, RemoteAddress.FALLBACK_PORT)
+        for (port in ports) {
+            val result = try {
+                attempt(target.copy(port = port))
+            } catch (e: IOException) {
+                ConnectResult.Unreachable
             }
-            if (cookie == null) {
-                if (digits.length < 4) return@withContext ConnectResult.InvalidLink
-                val reply = request("$base/api/pin", "POST", null, """{"pin":"$digits"}""".toByteArray())
-                when (reply.code) {
-                    200 -> cookie = cookieFrom(reply)
-                    401 -> return@withContext ConnectResult.WrongPin
-                    429 -> return@withContext ConnectResult.Locked(reply.header("Retry-After")?.toLongOrNull() ?: 60L)
-                    else -> return@withContext ConnectResult.NotOrangeDrop
-                }
-            }
-            val signedIn = cookie ?: return@withContext ConnectResult.NotOrangeDrop
-            val state = request("$base/api/state", cookie = signedIn)
-            if (state.code != 200 || !looksLikeOrangeDrop(state.body)) return@withContext ConnectResult.NotOrangeDrop
-            session = Session(base, signedIn)
-            ConnectResult.Ok("${target.host}:${target.port}")
-        } catch (e: IOException) {
-            ConnectResult.Unreachable
+            if (result !is ConnectResult.Unreachable) return result
         }
+        return ConnectResult.Unreachable
+    }
+
+    private fun connectWithCode(target: RemoteTarget, digits: String): ConnectResult {
+        val base = target.baseUrl
+        var cookie: String? = null
+        if (target.joinToken != null) {
+            val reply = request("$base/j/${target.joinToken}")
+            if (reply.code != 302) return ConnectResult.NotOrangeDrop
+            if (reply.header("Location") == "/") cookie = cookieFrom(reply)
+        }
+        if (cookie == null) {
+            if (digits.length < 4) return ConnectResult.InvalidLink
+            val reply = request("$base/api/pin", "POST", null, """{"pin":"$digits"}""".toByteArray())
+            when (reply.code) {
+                200 -> cookie = cookieFrom(reply)
+                401 -> return ConnectResult.WrongPin
+                429 -> return ConnectResult.Locked(reply.header("Retry-After")?.toLongOrNull() ?: 60L)
+                else -> return ConnectResult.NotOrangeDrop
+            }
+        }
+        return finishSignIn(target, cookie)
+    }
+
+    private suspend fun requestAndWait(target: RemoteTarget, deviceName: String): ConnectResult {
+        val base = target.baseUrl
+        val body = JsonObject(mapOf("name" to JsonPrimitive(deviceName))).toString().toByteArray(Charsets.UTF_8)
+        val created = request("$base/api/request", "POST", null, body)
+        when (created.code) {
+            202 -> Unit
+            429 -> return ConnectResult.Locked(created.header("Retry-After")?.toLongOrNull() ?: 60L)
+            else -> return ConnectResult.NotOrangeDrop
+        }
+        val id = try {
+            Json.parseToJsonElement(String(created.body, Charsets.UTF_8)).jsonObject["id"]?.jsonPrimitive?.contentOrNull
+        } catch (e: Exception) {
+            null
+        } ?: return ConnectResult.NotOrangeDrop
+
+        val deadline = System.currentTimeMillis() + REQUEST_WAIT_MS
+        var failures = 0
+        while (System.currentTimeMillis() < deadline) {
+            if (cancelRequested) return ConnectResult.Cancelled
+            try {
+                val poll = request("$base/api/request/$id")
+                failures = 0
+                when (poll.code) {
+                    200 -> {
+                        val status = try {
+                            Json.parseToJsonElement(String(poll.body, Charsets.UTF_8)).jsonObject["status"]?.jsonPrimitive?.contentOrNull
+                        } catch (e: Exception) {
+                            null
+                        }
+                        when (status) {
+                            "approved" -> return finishSignIn(target, cookieFrom(poll))
+                            "denied" -> return ConnectResult.Denied
+                            else -> Unit
+                        }
+                    }
+                    404 -> return ConnectResult.TimedOut
+                    else -> return ConnectResult.NotOrangeDrop
+                }
+            } catch (e: IOException) {
+                failures++
+                if (failures >= 3) return ConnectResult.Unreachable
+            }
+            delay(POLL_INTERVAL_MS)
+        }
+        return ConnectResult.TimedOut
+    }
+
+    private fun finishSignIn(target: RemoteTarget, cookie: String?): ConnectResult {
+        val signedIn = cookie ?: return ConnectResult.NotOrangeDrop
+        val state = request("${target.baseUrl}/api/state", cookie = signedIn)
+        if (state.code != 200 || !looksLikeOrangeDrop(state.body)) return ConnectResult.NotOrangeDrop
+        session = Session(target.baseUrl, signedIn)
+        return ConnectResult.Ok(target.display)
     }
 
     suspend fun listFiles(): ListResult = withContext(Dispatchers.IO) {
@@ -289,6 +390,8 @@ class RemoteClient(private val tracker: TransferTracker) {
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 4_000
+        const val REQUEST_WAIT_MS = 95_000L
+        const val POLL_INTERVAL_MS = 1_000L
         const val READ_TIMEOUT_MS = 30_000
         const val BUFFER_SIZE = 256 * 1024
         const val MAX_BODY_BYTES = 1_000_000

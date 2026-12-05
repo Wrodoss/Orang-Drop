@@ -1,6 +1,7 @@
 package app.orangedrop.android
 
 import android.app.Application
+import android.os.Build
 import app.orangedrop.core.HostCoordinator
 import app.orangedrop.core.HostSettings
 import kotlinx.coroutines.CoroutineScope
@@ -27,9 +28,16 @@ class OrangeApplication : Application() {
         coordinator = HostCoordinator(
             scope = scope,
             initialSettings = settings,
+            deviceName = deviceName(),
             persistSettings = { s -> prefs.edit().putInt("port", s.port).putInt("idle", s.idleMinutes).apply() },
             onFileReceived = { received -> MediaStoreExport.export(this, received) },
         )
         controller = AndroidHostController(this, scope, coordinator)
+    }
+
+    private fun deviceName(): String {
+        val maker = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
+        val model = Build.MODEL.orEmpty()
+        return if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model".trim()
     }
 }

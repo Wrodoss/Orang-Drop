@@ -109,6 +109,7 @@ class ServerService : Service() {
             else -> "OrangeDrop"
         }
         val text = when {
+            snap.requests.isNotEmpty() -> "Prośba o dostęp: " + snap.requests.first().label + ". Otwórz aplikację."
             remote != null -> if (remote.connecting) "Łączenie…" else "Połączono z " + remote.address
             snap.phase == ServerPhase.STARTING -> "Uruchamianie…"
             snap.status.url != null ->

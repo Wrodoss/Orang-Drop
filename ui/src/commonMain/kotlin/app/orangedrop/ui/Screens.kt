@@ -1,6 +1,8 @@
 package app.orangedrop.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +18,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -118,6 +122,20 @@ fun SessionScreen(state: HostState, controller: HostController) {
 
             state.notice?.let { Notice(it, controller::dismissNotice) }
 
+            state.requests.forEach { request ->
+                Panel {
+                    Text("Zezwolić na połączenie?", color = OrangeColors.Orange, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    VSpace(4.dp)
+                    Text(request.label, color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
+                    Text("Adres: ${request.address}", color = OrangeColors.Muted, fontSize = 13.sp)
+                    VSpace(12.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton("Zezwól") { controller.answerAccess(request.id, true) }
+                        SecondaryButton("Odrzuć") { controller.answerAccess(request.id, false) }
+                    }
+                }
+            }
+
             if (state.address != null && state.pin != null) {
                 Panel {
                     Text(
@@ -159,6 +177,11 @@ fun SessionScreen(state: HostState, controller: HostController) {
             Panel {
                 Text("Połączone urządzenia: ${state.devices}", color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
                 Text("Wszystkie urządzenia muszą być w tej samej sieci Wi-Fi.", color = OrangeColors.Muted, fontSize = 13.sp)
+                val hint = controller.platformHint
+                if (hint != null && state.devices == 0) {
+                    VSpace(8.dp)
+                    Text(hint, color = OrangeColors.OrangeSoft, fontSize = 13.sp)
+                }
             }
 
             if (sending) {
@@ -227,16 +250,74 @@ fun SessionScreen(state: HostState, controller: HostController) {
 fun ConnectScreen(state: HostState, controller: HostController, nav: AppNav) {
     val connecting = state.remote?.connecting == true
 
+    // Listen for sharing devices only while this screen is open.
+    DisposableEffect(Unit) {
+        controller.setDiscovering(true)
+        onDispose { controller.setDiscovering(false) }
+    }
+
     ScreenColumn {
         Header("Odbieranie") { LinkButton("Wróć") { nav.back() } }
 
         state.notice?.let { Notice(it, controller::dismissNotice) }
 
+        if (connecting) {
+            Panel {
+                SectionTitle("Łączenie…")
+                VSpace(4.dp)
+                Text(
+                    "Jeśli trzeba, zatwierdź połączenie na drugim urządzeniu.",
+                    color = OrangeColors.Muted,
+                    fontSize = 14.sp,
+                )
+                VSpace(12.dp)
+                SecondaryButton("Anuluj", Modifier.fillMaxWidth()) { controller.cancelConnect() }
+            }
+        }
+
         Panel {
-            SectionTitle("Połącz z urządzeniem, które wysyła")
+            SectionTitle("Urządzenia w pobliżu")
+            VSpace(4.dp)
+            if (state.nearby.isEmpty()) {
+                Text(
+                    "Szukam… Na drugim urządzeniu wybierz „Wyślij pliki”, a pojawi się tutaj.",
+                    color = OrangeColors.Muted,
+                    fontSize = 14.sp,
+                )
+            } else {
+                Text("Dotknij urządzenia, żeby się połączyć.", color = OrangeColors.Muted, fontSize = 14.sp)
+                VSpace(10.dp)
+                SpacedColumn(gap = 8.dp) {
+                    state.nearby.forEach { device ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(OrangeColors.Raised)
+                                .clickable(enabled = !connecting) { controller.connectDevice(device.id) }
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(device.name, color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
+                                Text(device.address, color = OrangeColors.Muted, fontSize = 13.sp)
+                            }
+                            Text("Połącz", color = OrangeColors.Orange, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (controller.canScanQr) {
+            PrimaryButton("Skanuj kod QR", Modifier.fillMaxWidth()) { if (!connecting) controller.scanQr() }
+        }
+
+        Panel {
+            SectionTitle("Albo wpisz ręcznie")
             VSpace(4.dp)
             Text(
-                "Na drugim urządzeniu wybierz „Wyślij pliki”. Przepisz stamtąd adres i kod.",
+                "Przepisz adres i kod z ekranu drugiego urządzenia.",
                 color = OrangeColors.Muted,
                 fontSize = 14.sp,
             )
@@ -244,7 +325,7 @@ fun ConnectScreen(state: HostState, controller: HostController, nav: AppNav) {
             OutlinedTextField(
                 value = nav.connectAddress,
                 onValueChange = { nav.connectAddress = it.take(120) },
-                label = { Text("Adres, np. 192.168.1.23:8080") },
+                label = { Text("Adres, np. 192.168.1.23") },
                 singleLine = true,
                 enabled = !connecting,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -261,7 +342,7 @@ fun ConnectScreen(state: HostState, controller: HostController, nav: AppNav) {
                 modifier = Modifier.fillMaxWidth(),
             )
             VSpace(14.dp)
-            PrimaryButton(if (connecting) "Łączenie…" else "Połącz", Modifier.fillMaxWidth()) {
+            PrimaryButton("Połącz", Modifier.fillMaxWidth()) {
                 if (!connecting) controller.connectRemote(nav.connectAddress, nav.connectPin)
             }
         }
@@ -384,7 +465,7 @@ fun SettingsScreen(state: HostState, controller: HostController, nav: AppNav) {
 
         Panel {
             SectionTitle("Port serwera")
-            Text("Domyślnie 8080. Dozwolone 1024–65535.", color = OrangeColors.Muted, fontSize = 13.sp)
+            Text("Porty poniżej 1024 działają tylko na komputerze. Gdy port jest zajęty, aplikacja sama wybierze inny.", color = OrangeColors.Muted, fontSize = 13.sp)
             VSpace(8.dp)
             OutlinedTextField(
                 value = port,
@@ -424,8 +505,8 @@ fun SettingsScreen(state: HostState, controller: HostController, nav: AppNav) {
         PrimaryButton("Zapisz", Modifier.fillMaxWidth()) {
             val p = port.toIntOrNull()
             val m = idle.toIntOrNull()
-            if (p == null || p !in 1024..65535) {
-                error = "Port musi być liczbą od 1024 do 65535."
+            if (p == null || p !in 1..65535) {
+                error = "Port musi być liczbą od 1 do 65535."
             } else if (m == null || m !in 0..1440) {
                 error = "Czas musi być liczbą od 0 do 1440 minut."
             } else {

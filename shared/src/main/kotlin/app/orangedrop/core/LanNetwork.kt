@@ -55,6 +55,37 @@ object LanNetwork {
 
     fun best(): LanAddress? = candidates().firstOrNull()
 
+    /** Broadcast addresses of the usable private networks, plus the limited broadcast address. */
+    fun broadcastAddresses(): List<InetAddress> {
+        val result = linkedSetOf<InetAddress>()
+        val interfaces = try {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        } catch (e: SocketException) {
+            emptyList()
+        }
+        for (nic in interfaces) {
+            try {
+                if (!nic.isUp || nic.isLoopback) continue
+            } catch (e: SocketException) {
+                continue
+            }
+            for (ia in nic.interfaceAddresses) {
+                val address = ia.address
+                val broadcast = ia.broadcast ?: continue
+                if (address is Inet4Address) {
+                    val b = address.address
+                    if (isPrivateLanV4(b[0].toInt() and 0xFF, b[1].toInt() and 0xFF)) result += broadcast
+                }
+            }
+        }
+        try {
+            result += InetAddress.getByName("255.255.255.255")
+        } catch (e: Exception) {
+            // ignore
+        }
+        return result.toList()
+    }
+
     /** True while some up interface still owns [ip] (detects Wi-Fi loss / hotspot shutdown). */
     fun isAddressPresent(ip: String): Boolean {
         val interfaces = try {

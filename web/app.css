@@ -122,3 +122,10 @@ a.btn { display: inline-block; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* ---- ask for access ---- */
+.or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 14px; max-width: 360px; margin: 22px 0 14px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--raised); }
+.ask-hint { margin: 8px 0 0; max-width: 360px; }
+#ask-access { width: 100%; max-width: 360px; }
+#ask-cancel { margin-top: 8px; }

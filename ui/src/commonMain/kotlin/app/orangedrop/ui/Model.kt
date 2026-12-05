@@ -30,6 +30,12 @@ data class UiSettings(
     val saveFolderLabel: String = "",
 )
 
+/** Another device on the network that is sharing files right now. */
+data class UiDevice(val id: String, val name: String, val address: String)
+
+/** A device asking this one for access; the user answers Allow or Deny. */
+data class UiAccessRequest(val id: String, val label: String, val address: String)
+
 /** This device is signed in to another one and can download from it. */
 data class UiRemote(
     val address: String,
@@ -54,6 +60,9 @@ data class HostState(
     val network: String? = null,
     val settings: UiSettings = UiSettings(),
     val remote: UiRemote? = null,
+    /** Devices on the network sharing files right now, for one-tap connecting. */
+    val nearby: List<UiDevice> = emptyList(),
+    val requests: List<UiAccessRequest> = emptyList(),
     val notice: String? = null,
 )
 
@@ -61,6 +70,12 @@ data class HostState(
 interface HostController {
     val state: StateFlow<HostState>
     val canChooseFolder: Boolean
+
+    /** true on phones: the receive screen offers to scan a QR code with the camera. */
+    val canScanQr: Boolean
+
+    /** Platform-specific tip shown while nobody has connected yet (e.g. the Windows firewall). */
+    val platformHint: String?
 
     /** Pick files, then start sharing them. */
     fun startSend()
@@ -71,6 +86,21 @@ interface HostController {
     fun connectRemote(address: String, pin: String)
     fun disconnectRemote()
     fun downloadRemote(ids: List<String>)
+
+    /** Open the camera and read a QR code shown by the sending device. */
+    fun scanQr()
+
+    /** Start/stop listing devices on the network (only while the receive screen is open). */
+    fun setDiscovering(on: Boolean)
+
+    /** Connect to a listed device with one tap; its user approves. */
+    fun connectDevice(id: String)
+
+    /** Stop waiting for the other device's approval. */
+    fun cancelConnect()
+
+    /** Answer a device that asked this one for access. */
+    fun answerAccess(id: String, allow: Boolean)
     fun stop()
 
     /** Add more files to the running share. */

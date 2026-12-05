@@ -6,6 +6,7 @@ ktor = "3.2.3"
 coroutines = "1.10.2"
 serialization = "1.9.0"
 zxing = "3.5.3"
+zxingAndroid = "4.3.0"
 activityCompose = "1.10.1"
 coreKtx = "1.16.0"
 androidxCompose = "1.8.2"
@@ -21,6 +22,7 @@ ktor-server-cio = { module = "io.ktor:ktor-server-cio", version.ref = "ktor" }
 ktor-server-default-headers = { module = "io.ktor:ktor-server-default-headers", version.ref = "ktor" }
 ktor-server-test-host = { module = "io.ktor:ktor-server-test-host", version.ref = "ktor" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+zxing-android = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxingAndroid" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-compose-runtime = { module = "androidx.compose.runtime:runtime", version.ref = "androidxCompose" }

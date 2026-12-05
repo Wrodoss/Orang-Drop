@@ -19,11 +19,27 @@ sealed interface AuthResult {
     data object Denied : AuthResult
 }
 
+/** A device asking the host for access without knowing the code. The host answers with Allow or Deny. */
+data class AccessRequest(val id: String, val label: String, val address: String, val createdAtMs: Long)
+
+sealed interface RequestResult {
+    data class Created(val id: String, val expiresInSeconds: Long) : RequestResult
+    data class Locked(val retryAfterSeconds: Long) : RequestResult
+}
+
+sealed interface RequestPoll {
+    data object Pending : RequestPoll
+    data class Approved(val granted: AuthResult.Granted) : RequestPoll
+    data object Denied : RequestPoll
+    data object Unknown : RequestPoll
+}
+
 /**
- * Two ways in:
+ * Three ways in:
  *  - the join link (QR code) carrying a long random token, or
  *  - the short PIN typed by hand, protected by per-IP and global attempt limits.
- * Both end in a random 256-bit session token stored in an HttpOnly cookie.
+ * or an access request that the host approves with one tap.
+ * All end in a random 256-bit session token stored in an HttpOnly cookie.
  */
 class AuthManager(
     private val config: AuthConfig,
@@ -37,8 +53,23 @@ class AuthManager(
     private val pinState = MutableStateFlow(Tokens.randomPin(config.pinDigits))
     val pin: StateFlow<String> = pinState.asStateFlow()
 
+    private enum class Decision { PENDING, APPROVED, DENIED }
+
+    private class PendingRequest(
+        val request: AccessRequest,
+        val userAgent: String,
+        var decision: Decision = Decision.PENDING,
+        var granted: AuthResult.Granted? = null,
+    )
+
     private val lock = Any()
     private val sessions = LinkedHashMap<String, SessionInfo>()
+    private val pending = LinkedHashMap<String, PendingRequest>()
+    private val requestLimiter = AttemptLimiter(6, 60_000, 120_000, clock)
+    private val pendingState = MutableStateFlow<List<AccessRequest>>(emptyList())
+
+    /** Requests waiting for the host's answer, oldest first. */
+    val pendingRequests: StateFlow<List<AccessRequest>> = pendingState.asStateFlow()
 
     private val perIp = AttemptLimiter(
         config.pinMaxFailuresPerIp, 5L * 60_000, config.pinLockMsPerIp, clock,
@@ -93,7 +124,11 @@ class AuthManager(
     }
 
     fun revokeAll() {
-        synchronized(lock) { sessions.clear() }
+        synchronized(lock) {
+            sessions.clear()
+            pending.clear()
+            publishPendingLocked()
+        }
     }
 
     /** New join link and PIN, all sessions revoked. Called whenever a sharing session starts. */
@@ -117,6 +152,81 @@ class AuthManager(
         pinState.value = next
         onPinRotated()
     }
+
+    /** A device asks to be let in. Rate limited per address; one open request per device. */
+    fun requestAccess(remoteAddress: String, userAgent: String, deviceName: String?): RequestResult {
+        requestLimiter.retryAfterSeconds(remoteAddress)?.let { return RequestResult.Locked(it) }
+        requestLimiter.recordFailure(remoteAddress)
+        val now = clock.nowMs()
+        synchronized(lock) {
+            expirePendingLocked(now)
+            pending.entries.removeAll { it.value.request.address == remoteAddress && it.value.decision == Decision.PENDING }
+            if (pending.values.count { it.decision == Decision.PENDING } >= config.maxPendingRequests) {
+                return RequestResult.Locked(30)
+            }
+            val id = Tokens.randomUrlSafe(16)
+            val label = cleanLabel(deviceName) ?: DeviceLabel.fromUserAgent(userAgent)
+            pending[id] = PendingRequest(AccessRequest(id, label, remoteAddress, now), userAgent.take(300))
+            publishPendingLocked()
+            return RequestResult.Created(id, config.requestTtlMs / 1000)
+        }
+    }
+
+    /** The host's answer. Returns false if the request is unknown, expired or already answered. */
+    fun decide(id: String, approve: Boolean): Boolean {
+        val now = clock.nowMs()
+        synchronized(lock) {
+            expirePendingLocked(now)
+            val entry = pending[id] ?: return false
+            if (entry.decision != Decision.PENDING) return false
+            if (approve) {
+                entry.granted = grant(entry.request.address, entry.userAgent)
+                entry.decision = Decision.APPROVED
+            } else {
+                entry.decision = Decision.DENIED
+            }
+            publishPendingLocked()
+            return true
+        }
+    }
+
+    /** Polled by the requesting device. An approved answer is handed out once, only to the same address. */
+    fun pollRequest(id: String, remoteAddress: String): RequestPoll {
+        val now = clock.nowMs()
+        synchronized(lock) {
+            expirePendingLocked(now)
+            val entry = pending[id] ?: return RequestPoll.Unknown
+            if (entry.request.address != remoteAddress) return RequestPoll.Unknown
+            return when (entry.decision) {
+                Decision.PENDING -> RequestPoll.Pending
+                Decision.APPROVED -> {
+                    pending.remove(id)
+                    RequestPoll.Approved(entry.granted!!)
+                }
+                Decision.DENIED -> {
+                    pending.remove(id)
+                    RequestPoll.Denied
+                }
+            }
+        }
+    }
+
+    /** Drops requests nobody answered in time. Called periodically by the server. */
+    fun expirePending() {
+        synchronized(lock) { expirePendingLocked(clock.nowMs()) }
+    }
+
+    private fun expirePendingLocked(now: Long) {
+        val removed = pending.entries.removeAll { now - it.value.request.createdAtMs > config.requestTtlMs }
+        if (removed) publishPendingLocked()
+    }
+
+    private fun publishPendingLocked() {
+        pendingState.value = pending.values.filter { it.decision == Decision.PENDING }.map { it.request }
+    }
+
+    private fun cleanLabel(name: String?): String? =
+        name?.filter { !it.isISOControl() }?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
 
     private fun grant(remoteAddress: String, userAgent: String): AuthResult.Granted {
         val token = Tokens.randomUrlSafe(32)

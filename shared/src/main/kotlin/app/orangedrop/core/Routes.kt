@@ -47,6 +47,15 @@ internal data class ErrorBody(val error: String, val retryAfterSeconds: Long? = 
 internal data class OkBody(val ok: Boolean = true)
 
 @Serializable
+internal data class AccessRequestBody(val name: String? = null)
+
+@Serializable
+internal data class AccessCreatedDto(val id: String, val expiresInSeconds: Long)
+
+@Serializable
+internal data class AccessStatusDto(val status: String)
+
+@Serializable
 internal data class FileDto(val id: String, val name: String, val size: Long, val mime: String)
 
 @Serializable
@@ -144,6 +153,46 @@ internal fun Application.orangeModule(core: ServerCore) {
                     )
                 }
                 AuthResult.Denied -> call.respondJson(HttpStatusCode.Unauthorized, ErrorBody("invalid_pin"))
+            }
+        }
+
+        // "Ask for access": no code needed, the host taps Allow. Works for the app and for browsers.
+        post("/api/request") {
+            if (!call.guard(core) || !call.csrfOk()) return@post
+            val text = call.receiveSmallText() ?: return@post
+            val body = try {
+                json.decodeFromString<AccessRequestBody>(text)
+            } catch (e: Exception) {
+                AccessRequestBody()
+            }
+            val result = core.auth.requestAccess(
+                call.request.origin.remoteAddress,
+                call.request.headers[HttpHeaders.UserAgent].orEmpty(),
+                body.name,
+            )
+            when (result) {
+                is RequestResult.Created -> {
+                    core.touch()
+                    call.respondJson(HttpStatusCode.Accepted, AccessCreatedDto(result.id, result.expiresInSeconds))
+                }
+                is RequestResult.Locked -> {
+                    call.response.header(HttpHeaders.RetryAfter, result.retryAfterSeconds.toString())
+                    call.respondJson(HttpStatusCode.TooManyRequests, ErrorBody("locked", result.retryAfterSeconds))
+                }
+            }
+        }
+
+        get("/api/request/{id}") {
+            if (!call.guard(core)) return@get
+            val result = core.auth.pollRequest(call.parameters["id"].orEmpty(), call.request.origin.remoteAddress)
+            when (result) {
+                RequestPoll.Pending -> call.respondJson(HttpStatusCode.OK, AccessStatusDto("pending"))
+                is RequestPoll.Approved -> {
+                    call.startSession(core, result.granted, viaQr = false)
+                    call.respondJson(HttpStatusCode.OK, AccessStatusDto("approved"))
+                }
+                RequestPoll.Denied -> call.respondJson(HttpStatusCode.OK, AccessStatusDto("denied"))
+                RequestPoll.Unknown -> call.respondJson(HttpStatusCode.NotFound, ErrorBody("unknown"))
             }
         }
 

@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import app.orangedrop.core.FileSource
@@ -31,6 +32,8 @@ class AndroidHostController(
     private val saveLabel = "Pobrane/OrangeDrop"
 
     override val canChooseFolder: Boolean = false
+    override val canScanQr: Boolean = true
+    override val platformHint: String? = null
 
     override val state: StateFlow<HostState> = coordinator.snapshot
         .map { it.toUi(saveLabel) }
@@ -39,13 +42,60 @@ class AndroidHostController(
     @Volatile
     private var pickFiles: (() -> Unit)? = null
 
-    fun attach(pickFiles: () -> Unit) {
+    @Volatile
+    private var scanLauncher: (() -> Unit)? = null
+
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    fun attach(pickFiles: () -> Unit, scanQr: () -> Unit) {
         this.pickFiles = pickFiles
+        this.scanLauncher = scanQr
     }
 
     fun detach() {
         pickFiles = null
+        scanLauncher = null
     }
+
+    override fun scanQr() {
+        scanLauncher?.invoke()
+    }
+
+    /** Text read from a QR code: the sender's join link, which also carries the sign-in token. */
+    fun onQrScanned(text: String) {
+        connectRemote(text, "")
+    }
+
+    override fun setDiscovering(on: Boolean) {
+        // Android drops broadcast packets unless a multicast lock is held.
+        if (on) {
+            if (multicastLock == null) {
+                val wifi = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                multicastLock = wifi.createMulticastLock("orangedrop:discovery").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } else {
+            multicastLock?.takeIf { it.isHeld }?.release()
+            multicastLock = null
+        }
+        coordinator.setDiscovering(on)
+    }
+
+    override fun connectDevice(id: String) {
+        scope.launch {
+            val service = Intent(app, ServerService::class.java)
+            ContextCompat.startForegroundService(app, service)
+            val connected = coordinator.connectDevice(id)
+            val snap = coordinator.snapshot.value
+            if (!connected && snap.phase == ServerPhase.STOPPED && snap.remote == null) app.stopService(service)
+        }
+    }
+
+    override fun cancelConnect() = coordinator.cancelConnect()
+
+    override fun answerAccess(id: String, allow: Boolean) = coordinator.answerAccess(id, allow)
 
     override fun startSend() {
         pickFiles?.invoke()

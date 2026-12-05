@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -218,7 +220,7 @@ class QrEncoderTest {
 
 class RemoteAddressTest {
     @Test fun acceptsCommonForms() {
-        assertEquals(RemoteTarget("192.168.1.23", 8080, null), RemoteAddress.parse("192.168.1.23"))
+        assertEquals(RemoteTarget("192.168.1.23", 80, null, portExplicit = false), RemoteAddress.parse("192.168.1.23"))
         assertEquals(RemoteTarget("192.168.1.23", 9000, null), RemoteAddress.parse(" 192.168.1.23:9000 "))
         assertEquals(RemoteTarget("10.0.0.5", 8080, null), RemoteAddress.parse("http://10.0.0.5:8080/"))
         assertEquals(RemoteTarget("127.0.0.1", 1234, null), RemoteAddress.parse("127.0.0.1:1234"))
@@ -309,6 +311,49 @@ class RemoteClientTest {
         assertEquals(ConnectResult.InvalidAddress, client.connect("8.8.8.8:80", "123456"))
     }
 
+    @Test fun connectsByApprovalWhenTheHostTapsAllow() = runBlocking<Unit> {
+        val server = startHost(ByteArray(10))
+        val client = RemoteClient(TransferTracker())
+        var seenLabel: String? = null
+        coroutineScope {
+            val approver = launch(Dispatchers.Default) {
+                waitFor { server.accessRequests.value.isNotEmpty() }
+                val request = server.accessRequests.value.first()
+                seenLabel = request.label
+                server.answerAccess(request.id, true)
+            }
+            val result = client.connectByRequest(server.status.value.url!!, "Telefon Jana")
+            approver.join()
+            assertTrue(result is ConnectResult.Ok, result.toString())
+        }
+        assertEquals("Telefon Jana", seenLabel)
+        assertTrue(client.listFiles() is ListResult.Ok)
+        server.stop()
+    }
+
+    @Test fun deniedAndCancelledRequests() = runBlocking<Unit> {
+        val server = startHost(ByteArray(10))
+        val url = server.status.value.url!!
+        coroutineScope {
+            val denier = launch(Dispatchers.Default) {
+                waitFor { server.accessRequests.value.isNotEmpty() }
+                server.answerAccess(server.accessRequests.value.first().id, false)
+            }
+            assertEquals(ConnectResult.Denied, RemoteClient(TransferTracker()).connectByRequest(url, "X"))
+            denier.join()
+        }
+        val client = RemoteClient(TransferTracker())
+        coroutineScope {
+            val canceller = launch(Dispatchers.Default) {
+                delay(400)
+                client.cancelConnect()
+            }
+            assertEquals(ConnectResult.Cancelled, client.connectByRequest(url, "Y"))
+            canceller.join()
+        }
+        server.stop()
+    }
+
     @Test fun listingWithoutSessionReportsExpired() = runBlocking<Unit> {
         val client = RemoteClient(TransferTracker())
         assertEquals(ListResult.SessionExpired, client.listFiles())
@@ -355,6 +400,29 @@ class RemoteCoordinatorTest {
 
         receiver.disconnectRemote()
         assertEquals(null, receiver.snapshot.value.remote)
+        sender.stop()
+        sender.close()
+        receiver.close()
+    }
+
+    @Test fun receiverConnectsWithoutACodeAfterTheSenderAllows() = runBlocking<Unit> {
+        val src = File(dir, "doc.txt").apply { writeText("hello") }
+        val sender = coordinator("sa")
+        assertTrue(sender.start(HostMode.SEND, listOf(JavaFileSource(src))))
+        val url = sender.snapshot.value.status.url!!
+        val receiver = coordinator("ra")
+
+        coroutineScope {
+            val approver = launch(Dispatchers.Default) {
+                waitFor { sender.snapshot.value.requests.isNotEmpty() }
+                sender.answerAccess(sender.snapshot.value.requests.first().id, true)
+            }
+            assertTrue(receiver.connectRemoteByApproval(url))
+            approver.join()
+        }
+        waitFor { receiver.snapshot.value.remote?.files?.size == 1 }
+        waitFor { sender.snapshot.value.requests.isEmpty() }
+        receiver.disconnectRemote()
         sender.stop()
         sender.close()
         receiver.close()

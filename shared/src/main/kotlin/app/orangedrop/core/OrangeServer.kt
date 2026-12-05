@@ -36,6 +36,11 @@ class OrangeServer(
     val tracker: TransferTracker get() = core.tracker
     val events: SharedFlow<ServerEvent> get() = core.events
 
+    /** Devices waiting for the host to allow or deny them. */
+    val accessRequests: StateFlow<List<AccessRequest>> get() = core.auth.pendingRequests
+
+    fun answerAccess(id: String, allow: Boolean): Boolean = core.auth.decide(id, allow)
+
     private val statusState = MutableStateFlow(ServerStatus())
     val status: StateFlow<ServerStatus> = statusState.asStateFlow()
 
@@ -105,6 +110,7 @@ class OrangeServer(
         while (scope.isActive && statusState.value.phase == ServerPhase.RUNNING) {
             delay(WATCHDOG_INTERVAL_MS)
             core.tracker.reapStale(STALL_TIMEOUT_MS)
+            core.auth.expirePending()
 
             val currentHost = host
             if (currentHost != null && !lan.isPresent(currentHost)) {

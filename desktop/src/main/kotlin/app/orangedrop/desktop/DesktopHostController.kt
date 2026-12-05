@@ -35,10 +35,11 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
     private val coordinator: HostCoordinator = HostCoordinator(
         scope = scope,
         initialSettings = HostSettings(
-            port = prefs.getInt("port", 8080),
+            port = prefs.getInt("port", 80),
             idleMinutes = prefs.getInt("idle", 15),
             saveDir = File(prefs.get("saveDir", defaultSaveDir().absolutePath)),
         ),
+        deviceName = computerName(),
         persistSettings = { s ->
             prefs.putInt("port", s.port)
             prefs.putInt("idle", s.idleMinutes)
@@ -47,6 +48,9 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
     )
 
     override val canChooseFolder: Boolean = true
+    override val canScanQr: Boolean = false
+    override val platformHint: String? =
+        "Jeśli drugie urządzenie nie może się połączyć, zezwól OrangeDrop w Zaporze Windows (sieci prywatne i publiczne)."
 
     override val state: StateFlow<HostState> = coordinator.snapshot
         .map { it.toUi() }
@@ -84,6 +88,20 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
     }
 
     override fun downloadRemote(ids: List<String>) = coordinator.downloadRemote(ids)
+
+    override fun scanQr() {
+        // No camera scanning on the computer; use the address or the device list.
+    }
+
+    override fun setDiscovering(on: Boolean) = coordinator.setDiscovering(on)
+
+    override fun connectDevice(id: String) {
+        scope.launch { coordinator.connectDevice(id) }
+    }
+
+    override fun cancelConnect() = coordinator.cancelConnect()
+
+    override fun answerAccess(id: String, allow: Boolean) = coordinator.answerAccess(id, allow)
 
     override fun stop() {
         scope.launch { coordinator.stop() }
@@ -147,6 +165,14 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
     }
 
     private companion object {
+        fun computerName(): String =
+            System.getenv("COMPUTERNAME")?.takeIf { it.isNotBlank() }
+                ?: try {
+                    java.net.InetAddress.getLocalHost().hostName
+                } catch (e: Exception) {
+                    "Komputer"
+                }
+
         fun defaultSaveDir(): File {
             val home = File(System.getProperty("user.home"))
             val downloads = File(home, "Downloads")

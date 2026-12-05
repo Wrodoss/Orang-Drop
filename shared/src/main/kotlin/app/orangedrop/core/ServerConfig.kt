@@ -11,6 +11,9 @@ data class AuthConfig(
     val pinLockMsPerIp: Long = 5L * 60_000,
     val pinMaxFailuresGlobal: Int = 20,
     val pinGlobalLockMs: Long = 60_000,
+    /** How long an access request waits for the host to tap Allow/Deny. */
+    val requestTtlMs: Long = 90_000,
+    val maxPendingRequests: Int = 5,
 )
 
 data class ServerConfig(

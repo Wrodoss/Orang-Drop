@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import app.orangedrop.ui.AppNav
 import app.orangedrop.ui.OrangeApp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
     private val nav = AppNav()
@@ -19,6 +21,12 @@ class MainActivity : ComponentActivity() {
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         controller.onFilesPicked(uris)
+    }
+
+    // The scanner screen asks for the camera permission itself the first time it opens.
+    private val scanQr = registerForActivityResult(ScanContract()) { result ->
+        val text = result.contents
+        if (text != null) controller.onQrScanned(text)
     }
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -29,7 +37,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         controller = (application as OrangeApplication).controller
-        controller.attach { pickFiles.launch(arrayOf("*/*")) }
+        controller.attach(
+            pickFiles = { pickFiles.launch(arrayOf("*/*")) },
+            scanQr = {
+                scanQr.launch(
+                    ScanOptions()
+                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setPrompt("Zeskanuj kod QR z drugiego urządzenia")
+                        .setBeepEnabled(false)
+                        .setOrientationLocked(false),
+                )
+            },
+        )
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

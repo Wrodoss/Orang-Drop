@@ -7,6 +7,8 @@ import app.orangedrop.core.TransferDirection
 import app.orangedrop.core.TransferInfo
 import app.orangedrop.core.TransferStatus
 import app.orangedrop.ui.HostState
+import app.orangedrop.ui.UiAccessRequest
+import app.orangedrop.ui.UiDevice
 import app.orangedrop.ui.UiFile
 import app.orangedrop.ui.UiMode
 import app.orangedrop.ui.UiRemote
@@ -39,7 +41,7 @@ fun HostSnapshot.toUi(saveFolderLabel: String) = HostState(
         HostMode.RECEIVE -> UiMode.RECEIVE
         null -> null
     },
-    address = status.url?.removePrefix("http://"),
+    address = status.url?.removePrefix("http://")?.removeSuffix(":80"),
     joinUrl = status.joinUrl,
     pin = status.pin,
     devices = status.connectedDevices,
@@ -51,5 +53,7 @@ fun HostSnapshot.toUi(saveFolderLabel: String) = HostState(
     remote = remote?.let { r ->
         UiRemote(r.address, r.connecting, r.canDownload, r.files.map { f -> UiFile(f.id, f.name, f.size) })
     },
+    nearby = devices.map { UiDevice(it.id, it.name, if (it.port == 80) it.host else "${it.host}:${it.port}") },
+    requests = requests.map { UiAccessRequest(it.id, it.label, it.address) },
     notice = notice,
 )
