@@ -1,0 +1,55 @@
+name: Build Windows EXE
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # needed to attach files to a GitHub Release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Make sure WiX Toolset is available (jpackage needs it for the installer)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          choco install wixtoolset --no-progress -y
+          "C:\Program Files (x86)\WiX Toolset v3.14\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Build installer and portable app (Java runtime is bundled)
+        run: gradle :desktop:packageExe :desktop:createDistributable --no-daemon --stacktrace
+      - name: Collect files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item desktop/build/compose/binaries/main/exe/*.exe dist/OrangeDrop-Setup.exe
+          Compress-Archive -Path desktop/build/compose/binaries/main/app/OrangeDrop -DestinationPath dist/OrangeDrop-Portable.zip
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrangeDrop-windows-installer
+          path: dist/OrangeDrop-Setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrangeDrop-windows-portable
+          path: dist/OrangeDrop-Portable.zip
+          if-no-files-found: error
+      - name: Attach to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/OrangeDrop-Setup.exe
+            dist/OrangeDrop-Portable.zip
