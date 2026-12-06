@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -21,7 +22,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-data class RemoteFile(val id: String, val name: String, val size: Long)
+/** [path] keeps the folder structure ('Photos/2024/a.jpg'); equals [name] for a single file. */
+data class RemoteFile(val id: String, val name: String, val path: String, val size: Long)
 
 /** [portExplicit] is false when the user typed no port; then 80 is tried first and 8080 as a fallback. */
 data class RemoteTarget(
@@ -105,7 +107,10 @@ sealed interface DownloadResult {
  * lists its files and downloads them straight to disk. Uses plain HttpURLConnection so it runs
  * unchanged on Android and Windows.
  */
-class RemoteClient(private val tracker: TransferTracker) {
+class RemoteClient(
+    private val tracker: TransferTracker,
+    private val knownHosts: KnownHosts? = null,
+) {
     private class Session(val base: String, val cookie: String)
 
     private class Reply(val code: Int, private val headers: Map<String?, List<String>>, val body: ByteArray) {
@@ -184,7 +189,19 @@ class RemoteClient(private val tracker: TransferTracker) {
 
     private suspend fun requestAndWait(target: RemoteTarget, deviceName: String): ConnectResult {
         val base = target.baseUrl
-        val body = JsonObject(mapOf("name" to JsonPrimitive(deviceName))).toString().toByteArray(Charsets.UTF_8)
+        // A host that remembered this device earlier lets it in without a prompt.
+        val hostId = try {
+            Json.parseToJsonElement(String(request("$base/api/hello").body, Charsets.UTF_8))
+                .jsonObject["hostId"]?.jsonPrimitive?.contentOrNull
+        } catch (e: Exception) {
+            null
+        }
+        val knownToken = hostId?.let { knownHosts?.get(it) }
+        val fields = buildMap<String, JsonElement> {
+            put("name", JsonPrimitive(deviceName))
+            if (knownToken != null) put("trustToken", JsonPrimitive(knownToken))
+        }
+        val body = JsonObject(fields).toString().toByteArray(Charsets.UTF_8)
         val created = request("$base/api/request", "POST", null, body)
         when (created.code) {
             202 -> Unit
@@ -212,7 +229,16 @@ class RemoteClient(private val tracker: TransferTracker) {
                             null
                         }
                         when (status) {
-                            "approved" -> return finishSignIn(target, cookieFrom(poll))
+                            "approved" -> {
+                                val newToken = try {
+                                    Json.parseToJsonElement(String(poll.body, Charsets.UTF_8))
+                                        .jsonObject["trustToken"]?.jsonPrimitive?.contentOrNull
+                                } catch (e: Exception) {
+                                    null
+                                }
+                                if (hostId != null && newToken != null) knownHosts?.put(hostId, newToken)
+                                return finishSignIn(target, cookieFrom(poll))
+                            }
                             "denied" -> return ConnectResult.Denied
                             else -> Unit
                         }
@@ -251,61 +277,134 @@ class RemoteClient(private val tracker: TransferTracker) {
         }
     }
 
-    /** Streams [file] into [destDir] (never overwriting) and reports progress through the tracker. */
-    suspend fun download(file: RemoteFile, destDir: File): DownloadResult = withContext(Dispatchers.IO) {
-        val current = session ?: return@withContext DownloadResult.Failed("not_connected")
-        val handle = tracker.start(file.name, TransferDirection.UPLOAD, file.size)
-        var tmp: File? = null
-        try {
-            destDir.mkdirs()
-            val conn = URL("${current.base}/api/files/${FileNames.percentEncode(file.id)}").openConnection() as HttpURLConnection
+    /**
+     * Streams [file] into [destDir] keeping its folder structure (never overwriting, never leaving
+     * [destDir]). A dropped connection is resumed from where it stopped, a few times.
+     */
+    suspend fun download(file: RemoteFile, destDir: File): DownloadResult = downloadResuming(file, destDir, null)
+
+    /** [resumeFrom] is a partial file from an earlier attempt; its bytes are kept and only the rest is fetched. */
+    internal suspend fun downloadResuming(file: RemoteFile, destDir: File, resumeFrom: File?): DownloadResult =
+        withContext(Dispatchers.IO) {
+            val current = session ?: return@withContext DownloadResult.Failed("not_connected")
+            val target = try {
+                SafePaths.resolve(destDir, file.path)
+            } catch (e: InvalidUploadPath) {
+                return@withContext DownloadResult.Failed("invalid_name")
+            }
+            val dir = target.parentFile ?: return@withContext DownloadResult.Failed("invalid_name")
+            val handle = tracker.start(file.name, TransferDirection.UPLOAD, file.size)
+            val progress = Progress()
+            var leftover: File? = resumeFrom
+            var failures = 0
             try {
-                conn.connectTimeout = CONNECT_TIMEOUT_MS
-                conn.readTimeout = READ_TIMEOUT_MS
-                conn.setRequestProperty("Cookie", current.cookie)
-                conn.setRequestProperty("X-OrangeDrop", "1")
-                val code = conn.responseCode
-                if (code == 401) {
-                    handle.fail("session_expired")
-                    return@withContext DownloadResult.Failed("session_expired")
-                }
-                if (code != 200) {
-                    handle.fail("http_$code")
-                    return@withContext DownloadResult.Failed("http_$code")
-                }
-                val partial = File(destDir, ".orangedrop-${Tokens.randomHex(6)}.part")
-                tmp = partial
-                var total = 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(partial).use { out ->
-                        val buffer = ByteArray(BUFFER_SIZE)
-                        while (true) {
-                            if (handle.isCancelled()) throw IOException("cancelled")
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            out.write(buffer, 0, n)
-                            total += n
-                            handle.onBytes(n.toLong())
+                dir.mkdirs()
+                val partial = resumeFrom ?: File(dir, ".orangedrop-${Tokens.randomHex(6)}.part")
+                leftover = partial
+                while (true) {
+                    if (handle.isCancelled()) throw IOException("cancelled")
+                    var have = if (partial.isFile) partial.length() else 0L
+                    if (have > file.size) {
+                        partial.delete()
+                        have = 0L
+                    }
+                    if (have > progress.counted) {
+                        handle.onBytes(have - progress.counted)
+                        progress.counted = have
+                    }
+                    val outcome = try {
+                        fetchOnce(current, file, partial, have, handle, progress)
+                    } catch (e: IOException) {
+                        if (handle.isCancelled()) throw e
+                        failures++
+                        if (failures > MAX_RESUMES) throw e
+                        delay(RESUME_DELAY_MS)
+                        continue
+                    }
+                    when (outcome) {
+                        FetchOutcome.Done -> break
+                        FetchOutcome.Incomplete -> {
+                            failures++
+                            if (failures > MAX_RESUMES) {
+                                handle.fail("incomplete")
+                                return@withContext DownloadResult.Failed("incomplete")
+                            }
+                            delay(RESUME_DELAY_MS)
+                        }
+                        FetchOutcome.SessionExpired -> {
+                            handle.fail("session_expired")
+                            return@withContext DownloadResult.Failed("session_expired")
+                        }
+                        is FetchOutcome.Http -> {
+                            handle.fail("http_${outcome.code}")
+                            return@withContext DownloadResult.Failed("http_${outcome.code}")
                         }
                     }
                 }
-                if (total != file.size) {
-                    handle.fail("incomplete")
-                    return@withContext DownloadResult.Failed("incomplete")
-                }
-                val saved = moveUnique(partial, destDir, FileNames.sanitizeSegment(file.name))
-                tmp = null
+                val saved = moveUnique(partial, dir, target.name)
+                leftover = null
                 handle.complete()
-                DownloadResult.Saved(ReceivedFile(saved, saved.name, total))
+                val relative = destDir.canonicalFile.toPath().relativize(saved.canonicalFile.toPath())
+                    .toString().replace('\\', '/')
+                DownloadResult.Saved(ReceivedFile(saved, relative, saved.length()))
+            } catch (e: IOException) {
+                val cancelled = handle.isCancelled()
+                handle.abort()
+                DownloadResult.Failed(if (cancelled) "cancelled" else "interrupted")
             } finally {
-                conn.disconnect()
+                leftover?.delete()
             }
-        } catch (e: IOException) {
-            val cancelled = handle.isCancelled()
-            handle.abort()
-            DownloadResult.Failed(if (cancelled) "cancelled" else "interrupted")
+        }
+
+    private class Progress(var counted: Long = 0)
+
+    private sealed interface FetchOutcome {
+        data object Done : FetchOutcome
+        data object Incomplete : FetchOutcome
+        data object SessionExpired : FetchOutcome
+        data class Http(val code: Int) : FetchOutcome
+    }
+
+    /** One HTTP request for the missing part of [file]; appends to [partial] when the server honours the range. */
+    private fun fetchOnce(
+        session: Session,
+        file: RemoteFile,
+        partial: File,
+        have: Long,
+        handle: TransferHandle,
+        progress: Progress,
+    ): FetchOutcome {
+        val conn = URL("${session.base}/api/files/${FileNames.percentEncode(file.id)}").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("Cookie", session.cookie)
+            conn.setRequestProperty("X-OrangeDrop", "1")
+            if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
+            val code = conn.responseCode
+            if (code == 401) return FetchOutcome.SessionExpired
+            if (code == 416 && have == file.size) return FetchOutcome.Done
+            if (code != 200 && code != 206) return FetchOutcome.Http(code)
+            val append = code == 206
+            if (append && conn.getHeaderField("Content-Range")?.startsWith("bytes $have-") != true) {
+                return FetchOutcome.Http(code)
+            }
+            conn.inputStream.use { input ->
+                FileOutputStream(partial, append).use { out ->
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        if (handle.isCancelled()) throw IOException("cancelled")
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        progress.counted += n
+                        handle.onBytes(n.toLong())
+                    }
+                }
+            }
+            return if (partial.length() == file.size) FetchOutcome.Done else FetchOutcome.Incomplete
         } finally {
-            tmp?.delete()
+            conn.disconnect()
         }
     }
 
@@ -332,7 +431,8 @@ class RemoteClient(private val tracker: TransferTracker) {
             val id = f["id"]?.jsonPrimitive?.contentOrNull
             val name = f["name"]?.jsonPrimitive?.contentOrNull
             val size = f["size"]?.jsonPrimitive?.longOrNull
-            if (id != null && name != null && size != null) RemoteFile(id, name, size) else null
+            val path = f["path"]?.jsonPrimitive?.contentOrNull ?: name
+            if (id != null && name != null && size != null && path != null) RemoteFile(id, name, path, size) else null
         }
         ListResult.Ok(files, canDownload)
     } catch (e: Exception) {
@@ -390,6 +490,8 @@ class RemoteClient(private val tracker: TransferTracker) {
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 4_000
+        const val MAX_RESUMES = 3
+        const val RESUME_DELAY_MS = 1_500L
         const val REQUEST_WAIT_MS = 95_000L
         const val POLL_INTERVAL_MS = 1_000L
         const val READ_TIMEOUT_MS = 30_000

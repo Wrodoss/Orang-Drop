@@ -21,8 +21,11 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import io.ktor.server.response.respondOutputStream
 import java.io.BufferedInputStream
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -47,16 +50,19 @@ internal data class ErrorBody(val error: String, val retryAfterSeconds: Long? = 
 internal data class OkBody(val ok: Boolean = true)
 
 @Serializable
-internal data class AccessRequestBody(val name: String? = null)
+internal data class AccessRequestBody(val name: String? = null, val trustToken: String? = null)
 
 @Serializable
 internal data class AccessCreatedDto(val id: String, val expiresInSeconds: Long)
 
 @Serializable
-internal data class AccessStatusDto(val status: String)
+internal data class AccessStatusDto(val status: String, val trustToken: String? = null)
 
 @Serializable
-internal data class FileDto(val id: String, val name: String, val size: Long, val mime: String)
+internal data class HelloDto(val app: String = "OrangeDrop", val hostId: String)
+
+@Serializable
+internal data class FileDto(val id: String, val name: String, val path: String, val size: Long, val mime: String)
 
 @Serializable
 internal data class TransferDto(
@@ -103,6 +109,12 @@ internal fun Application.orangeModule(core: ServerCore) {
         get("/assets/{name}") {
             if (!call.guard(core)) return@get
             call.respondAsset(call.parameters["name"].orEmpty())
+        }
+
+        // Public: lets a client recognise this host (no secrets).
+        get("/api/hello") {
+            if (!call.guard(core)) return@get
+            call.respondJson(HttpStatusCode.OK, HelloDto(hostId = core.hostId))
         }
 
         // ---- authentication ------------------------------------------------------------------------
@@ -169,6 +181,7 @@ internal fun Application.orangeModule(core: ServerCore) {
                 call.request.origin.remoteAddress,
                 call.request.headers[HttpHeaders.UserAgent].orEmpty(),
                 body.name,
+                body.trustToken,
             )
             when (result) {
                 is RequestResult.Created -> {
@@ -189,7 +202,7 @@ internal fun Application.orangeModule(core: ServerCore) {
                 RequestPoll.Pending -> call.respondJson(HttpStatusCode.OK, AccessStatusDto("pending"))
                 is RequestPoll.Approved -> {
                     call.startSession(core, result.granted, viaQr = false)
-                    call.respondJson(HttpStatusCode.OK, AccessStatusDto("approved"))
+                    call.respondJson(HttpStatusCode.OK, AccessStatusDto("approved", result.trustToken))
                 }
                 RequestPoll.Denied -> call.respondJson(HttpStatusCode.OK, AccessStatusDto("denied"))
                 RequestPoll.Unknown -> call.respondJson(HttpStatusCode.NotFound, ErrorBody("unknown"))
@@ -213,7 +226,7 @@ internal fun Application.orangeModule(core: ServerCore) {
                 maxUploadBytes = config.maxUploadBytes,
                 revision = core.shares.revision,
                 files = if (config.allowDownload) {
-                    core.shares.files.value.map { FileDto(it.id, it.name, it.size, it.mimeType) }
+                    core.shares.files.value.map { FileDto(it.id, it.name, it.path, it.size, it.mimeType) }
                 } else {
                     emptyList()
                 },
@@ -239,6 +252,33 @@ internal fun Application.orangeModule(core: ServerCore) {
                 return@get
             }
             call.respondDownload(core, file)
+        }
+
+        // Everything that is shared, as one zip with the folder structure kept.
+        get("/api/zip") {
+            call.authed(core) ?: return@get
+            if (!core.config.allowDownload) {
+                call.respondJson(HttpStatusCode.Forbidden, ErrorBody("download_disabled"))
+                return@get
+            }
+            val files = core.shares.files.value
+            if (files.isEmpty()) {
+                call.respondJson(HttpStatusCode.NotFound, ErrorBody("nothing_shared"))
+                return@get
+            }
+            val handle = core.tracker.start("OrangeDrop.zip", TransferDirection.DOWNLOAD, files.sumOf { it.size })
+            call.response.header(HttpHeaders.ContentDisposition, FileNames.attachment("OrangeDrop.zip"))
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            try {
+                call.respondOutputStream(ContentType.Application.Zip) {
+                    val out = this
+                    withContext(Dispatchers.IO) { ZipWriter.write(out, files, handle) }
+                }
+                handle.complete()
+            } catch (e: Throwable) {
+                handle.abort()
+                throw e
+            }
         }
 
         post("/api/upload") {

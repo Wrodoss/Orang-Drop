@@ -30,6 +30,18 @@ data class UiSettings(
     val saveFolderLabel: String = "",
 )
 
+/** One row in the share list: a single file, or a whole folder collapsed into one line. */
+data class UiShareItem(
+    val label: String,
+    val isFolder: Boolean,
+    val count: Int,
+    val totalSize: Long,
+    val ids: List<String>,
+)
+
+/** A device this one remembers and lets in without asking. */
+data class UiTrusted(val id: String, val name: String)
+
 /** Another device on the network that is sharing files right now. */
 data class UiDevice(val id: String, val name: String, val address: String)
 
@@ -54,6 +66,8 @@ data class HostState(
     val pin: String? = null,
     val devices: Int = 0,
     val files: List<UiFile> = emptyList(),
+    val items: List<UiShareItem> = emptyList(),
+    val trusted: List<UiTrusted> = emptyList(),
     val active: List<UiTransfer> = emptyList(),
     val history: List<UiTransfer> = emptyList(),
     /** Local IP of the current Wi-Fi/Ethernet network, null when offline. */
@@ -79,6 +93,20 @@ interface HostController {
 
     /** Pick files, then start sharing them. */
     fun startSend()
+
+    /** Pick one or more folders, then start sharing them with their structure. */
+    fun startSendFolder()
+
+    /** Share a piece of text (it arrives as a small .txt file). */
+    fun sendText(text: String)
+
+    /** Current clipboard text, if any. */
+    fun readClipboard(): String?
+
+    /** Remove devices from the "remembered" list. */
+    fun forgetTrusted(id: String)
+
+    fun clearHistory()
     /** Show our own address and code so another device can upload to us from its browser. */
     fun startReceive()
 
@@ -100,12 +128,15 @@ interface HostController {
     fun cancelConnect()
 
     /** Answer a device that asked this one for access. */
-    fun answerAccess(id: String, allow: Boolean)
+    fun answerAccess(id: String, allow: Boolean, remember: Boolean)
     fun stop()
 
     /** Add more files to the running share. */
     fun addFiles()
-    fun removeFile(id: String)
+
+    /** Add another folder to the running share. */
+    fun addFolder()
+    fun removeFiles(ids: List<String>)
     fun cancelTransfer(id: String)
     fun copy(text: String)
     fun saveSettings(port: Int, idleMinutes: Int)
@@ -118,7 +149,7 @@ interface HostController {
     fun qr(text: String): Array<BooleanArray>
 }
 
-enum class Screen { HOME, CONNECT, SETTINGS, HISTORY }
+enum class Screen { HOME, CONNECT, TEXT, SETTINGS, HISTORY }
 
 /** Tiny navigation state; the Android activity forwards the back button to [back]. */
 class AppNav {
@@ -127,6 +158,7 @@ class AppNav {
     /** Kept here so typed values survive switching between screens. */
     var connectAddress by mutableStateOf("")
     var connectPin by mutableStateOf("")
+    var textDraft by mutableStateOf("")
 
     fun open(target: Screen) {
         screen = target

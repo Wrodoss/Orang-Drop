@@ -1,7 +1,9 @@
 package app.orangedrop.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import app.orangedrop.ui.AppNav
 import app.orangedrop.ui.OrangeApp
 import com.journeyapps.barcodescanner.ScanContract
@@ -21,6 +24,10 @@ class MainActivity : ComponentActivity() {
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         controller.onFilesPicked(uris)
+    }
+
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        controller.onFolderPicked(tree)
     }
 
     // The scanner screen asks for the camera permission itself the first time it opens.
@@ -39,6 +46,7 @@ class MainActivity : ComponentActivity() {
         controller = (application as OrangeApplication).controller
         controller.attach(
             pickFiles = { pickFiles.launch(arrayOf("*/*")) },
+            pickFolder = { pickFolder.launch(null) },
             scanQr = {
                 scanQr.launch(
                     ScanOptions()
@@ -66,6 +74,31 @@ class MainActivity : ComponentActivity() {
         })
 
         setContent { OrangeApp(controller, nav) }
+
+        if (savedInstanceState == null) handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
+    }
+
+    /** Files or text sent here from another app's Share menu start (or join) a sharing session. */
+    private fun handleShare(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                controller.onSharedContent(listOfNotNull(uri), intent.getStringExtra(Intent.EXTRA_TEXT))
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                controller.onSharedContent(uris, null)
+            }
+            else -> return
+        }
+        intent.action = null // handled once
     }
 
     override fun onDestroy() {

@@ -66,9 +66,7 @@ object DiscoveryProtocol {
 }
 
 /** Announces this device while it shares. */
-class DiscoveryAnnouncer(private val scope: CoroutineScope) {
-    val instanceId: String = Tokens.randomUrlSafe(9)
-
+class DiscoveryAnnouncer(private val scope: CoroutineScope, val instanceId: String) {
     private var job: Job? = null
 
     @Synchronized

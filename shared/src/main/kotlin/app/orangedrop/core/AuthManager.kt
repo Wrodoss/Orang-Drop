@@ -29,7 +29,8 @@ sealed interface RequestResult {
 
 sealed interface RequestPoll {
     data object Pending : RequestPoll
-    data class Approved(val granted: AuthResult.Granted) : RequestPoll
+    /** [trustToken] is set when the host chose "remember this device"; the device keeps it for next time. */
+    data class Approved(val granted: AuthResult.Granted, val trustToken: String?) : RequestPoll
     data object Denied : RequestPoll
     data object Unknown : RequestPoll
 }
@@ -44,6 +45,7 @@ sealed interface RequestPoll {
 class AuthManager(
     private val config: AuthConfig,
     private val clock: Clock,
+    private val trust: TrustedDevices? = null,
     private val onPinRotated: () -> Unit = {},
 ) {
     @Volatile
@@ -60,6 +62,7 @@ class AuthManager(
         val userAgent: String,
         var decision: Decision = Decision.PENDING,
         var granted: AuthResult.Granted? = null,
+        var trustToken: String? = null,
     )
 
     private val lock = Any()
@@ -154,7 +157,12 @@ class AuthManager(
     }
 
     /** A device asks to be let in. Rate limited per address; one open request per device. */
-    fun requestAccess(remoteAddress: String, userAgent: String, deviceName: String?): RequestResult {
+    fun requestAccess(
+        remoteAddress: String,
+        userAgent: String,
+        deviceName: String?,
+        trustToken: String? = null,
+    ): RequestResult {
         requestLimiter.retryAfterSeconds(remoteAddress)?.let { return RequestResult.Locked(it) }
         requestLimiter.recordFailure(remoteAddress)
         val now = clock.nowMs()
@@ -165,15 +173,22 @@ class AuthManager(
                 return RequestResult.Locked(30)
             }
             val id = Tokens.randomUrlSafe(16)
-            val label = cleanLabel(deviceName) ?: DeviceLabel.fromUserAgent(userAgent)
-            pending[id] = PendingRequest(AccessRequest(id, label, remoteAddress, now), userAgent.take(300))
+            val remembered = trust?.match(trustToken)
+            val label = remembered?.name ?: cleanLabel(deviceName) ?: DeviceLabel.fromUserAgent(userAgent)
+            val entry = PendingRequest(AccessRequest(id, label, remoteAddress, now), userAgent.take(300))
+            if (remembered != null) {
+                // A device the host chose to remember: no prompt, the answer is ready at once.
+                entry.granted = grant(remoteAddress, userAgent)
+                entry.decision = Decision.APPROVED
+            }
+            pending[id] = entry
             publishPendingLocked()
             return RequestResult.Created(id, config.requestTtlMs / 1000)
         }
     }
 
     /** The host's answer. Returns false if the request is unknown, expired or already answered. */
-    fun decide(id: String, approve: Boolean): Boolean {
+    fun decide(id: String, approve: Boolean, remember: Boolean = false): Boolean {
         val now = clock.nowMs()
         synchronized(lock) {
             expirePendingLocked(now)
@@ -182,6 +197,7 @@ class AuthManager(
             if (approve) {
                 entry.granted = grant(entry.request.address, entry.userAgent)
                 entry.decision = Decision.APPROVED
+                if (remember && trust != null) entry.trustToken = trust.add(entry.request.label)
             } else {
                 entry.decision = Decision.DENIED
             }
@@ -201,7 +217,7 @@ class AuthManager(
                 Decision.PENDING -> RequestPoll.Pending
                 Decision.APPROVED -> {
                     pending.remove(id)
-                    RequestPoll.Approved(entry.granted!!)
+                    RequestPoll.Approved(entry.granted!!, entry.trustToken)
                 }
                 Decision.DENIED -> {
                     pending.remove(id)

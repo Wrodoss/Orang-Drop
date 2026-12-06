@@ -1,6 +1,9 @@
 package app.orangedrop.desktop
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.res.loadImageBitmap
 import androidx.compose.ui.res.useResource
@@ -30,7 +33,9 @@ fun main() {
             icon = icon,
             state = rememberWindowState(width = 520.dp, height = 740.dp),
         ) {
-            OrangeApp(controller, nav)
+            Box(Modifier.fillMaxSize().fileDropTarget { files -> controller.onFilesDropped(files) }) {
+                OrangeApp(controller, nav)
+            }
         }
     }
 }

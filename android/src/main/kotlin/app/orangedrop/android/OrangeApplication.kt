@@ -3,7 +3,9 @@ package app.orangedrop.android
 import android.app.Application
 import android.os.Build
 import app.orangedrop.core.HostCoordinator
+import app.orangedrop.core.FileKeyValueStore
 import app.orangedrop.core.HostSettings
+import app.orangedrop.core.MimeTypes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +20,7 @@ class OrangeApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val notifier = ReceivedNotifier(this)
         val prefs = getSharedPreferences("orangedrop", MODE_PRIVATE)
         val staging = (getExternalFilesDir(null) ?: filesDir).resolve("incoming").apply { mkdirs() }
         val settings = HostSettings(
@@ -29,8 +32,13 @@ class OrangeApplication : Application() {
             scope = scope,
             initialSettings = settings,
             deviceName = deviceName(),
+            store = FileKeyValueStore(filesDir.resolve("state")),
             persistSettings = { s -> prefs.edit().putInt("port", s.port).putInt("idle", s.idleMinutes).apply() },
-            onFileReceived = { received -> MediaStoreExport.export(this, received) },
+            onFileReceived = { received ->
+                val name = received.file.name
+                val uri = MediaStoreExport.export(this, received)
+                notifier.received(name, uri, MimeTypes.guess(name))
+            },
         )
         controller = AndroidHostController(this, scope, coordinator)
     }

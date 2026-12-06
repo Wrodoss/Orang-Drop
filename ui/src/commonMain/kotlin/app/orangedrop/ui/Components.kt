@@ -178,7 +178,10 @@ fun ProgressBar(fraction: Float) {
 }
 
 @Composable
-fun FileBadge(name: String) {
+fun FileBadge(name: String) = Badge(extensionBadge(name))
+
+@Composable
+fun Badge(label: String) {
     Box(
         Modifier
             .width(48.dp)
@@ -187,7 +190,7 @@ fun FileBadge(name: String) {
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(extensionBadge(name), color = OrangeColors.OrangeSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = OrangeColors.OrangeSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -216,6 +219,28 @@ fun FileRow(
         if (actionLabel != null) {
             TextButton(onClick = onAction) { Text(actionLabel, color = actionColor) }
         }
+    }
+}
+
+/** A shared file or a whole shared folder, with a remove action. */
+@Composable
+fun ShareItemRow(item: UiShareItem, onRemove: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(OrangeColors.Raised)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (item.isFolder) Badge("FOLDER") else FileBadge(item.label)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(item.label, color = OrangeColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val details = if (item.isFolder) "${item.count} plików · ${formatBytes(item.totalSize)}" else formatBytes(item.totalSize)
+            Text(details, color = OrangeColors.Muted, fontSize = 13.sp)
+        }
+        TextButton(onClick = onRemove) { Text("Usuń", color = OrangeColors.Danger) }
     }
 }
 

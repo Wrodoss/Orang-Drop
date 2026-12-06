@@ -29,8 +29,10 @@ class OrangeServer(
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.SYSTEM,
     private val lan: LanProbe = SystemLanProbe,
+    hostId: String = "unknown-host",
+    trust: TrustedDevices? = null,
 ) {
-    internal val core = ServerCore(config, clock)
+    internal val core = ServerCore(config, clock, hostId = hostId, trust = trust)
 
     val shares: ShareRegistry get() = core.shares
     val tracker: TransferTracker get() = core.tracker
@@ -39,7 +41,8 @@ class OrangeServer(
     /** Devices waiting for the host to allow or deny them. */
     val accessRequests: StateFlow<List<AccessRequest>> get() = core.auth.pendingRequests
 
-    fun answerAccess(id: String, allow: Boolean): Boolean = core.auth.decide(id, allow)
+    fun answerAccess(id: String, allow: Boolean, remember: Boolean = false): Boolean =
+        core.auth.decide(id, allow, remember)
 
     private val statusState = MutableStateFlow(ServerStatus())
     val status: StateFlow<ServerStatus> = statusState.asStateFlow()

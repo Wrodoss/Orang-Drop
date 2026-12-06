@@ -79,8 +79,11 @@ fun HomeScreen(state: HostState, controller: HostController, nav: AppNav) {
             Text("Serwer: wyłączony", color = OrangeColors.Muted, fontSize = 14.sp)
         }
 
-        BigAction("Wyślij pliki", "Wybierz pliki na tym urządzeniu i udostępnij je w sieci", primary = true, enabled = online) {
+        BigAction("Wyślij pliki", "Wybierz jeden lub wiele plików i udostępnij je w sieci", primary = true, enabled = online) {
             controller.startSend()
+        }
+        BigAction("Wyślij foldery", "Całe foldery razem z zawartością", primary = false, enabled = online) {
+            controller.startSendFolder()
         }
         BigAction(
             "Odbieraj pliki",
@@ -88,6 +91,8 @@ fun HomeScreen(state: HostState, controller: HostController, nav: AppNav) {
             primary = false,
             enabled = online,
         ) { nav.open(Screen.CONNECT) }
+
+        LinkButton("Wyślij tekst albo link") { nav.open(Screen.TEXT) }
 
         if (state.history.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -130,9 +135,10 @@ fun SessionScreen(state: HostState, controller: HostController) {
                     Text("Adres: ${request.address}", color = OrangeColors.Muted, fontSize = 13.sp)
                     VSpace(12.dp)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PrimaryButton("Zezwól") { controller.answerAccess(request.id, true) }
-                        SecondaryButton("Odrzuć") { controller.answerAccess(request.id, false) }
+                        PrimaryButton("Zezwól") { controller.answerAccess(request.id, true, false) }
+                        SecondaryButton("Odrzuć") { controller.answerAccess(request.id, false, false) }
                     }
+                    LinkButton("Zezwól i zapamiętaj to urządzenie") { controller.answerAccess(request.id, true, true) }
                 }
             }
 
@@ -188,15 +194,18 @@ fun SessionScreen(state: HostState, controller: HostController) {
                 Panel {
                     SectionTitle("Udostępnione pliki")
                     VSpace(10.dp)
-                    if (state.files.isEmpty()) {
-                        Text("Brak plików. Dodaj pliki, żeby pojawiły się na drugim urządzeniu.", color = OrangeColors.Muted, fontSize = 14.sp)
+                    if (state.items.isEmpty()) {
+                        Text("Nic nie udostępniasz. Dodaj pliki lub foldery, żeby pojawiły się na drugim urządzeniu.", color = OrangeColors.Muted, fontSize = 14.sp)
                     } else {
                         SpacedColumn(gap = 8.dp) {
-                            state.files.forEach { file -> FileRow(file, "Usuń") { controller.removeFile(file.id) } }
+                            state.items.forEach { item -> ShareItemRow(item) { controller.removeFiles(item.ids) } }
                         }
                     }
                     VSpace(12.dp)
-                    PrimaryButton("Dodaj pliki") { controller.addFiles() }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton("Dodaj pliki") { controller.addFiles() }
+                        SecondaryButton("Dodaj folder") { controller.addFolder() }
+                    }
                 }
             } else {
                 Panel {
@@ -442,6 +451,41 @@ fun RemoteScreen(state: HostState, controller: HostController, nav: AppNav) {
 }
 
 @Composable
+fun TextScreen(state: HostState, controller: HostController, nav: AppNav) {
+    ScreenColumn {
+        Header("Wyślij tekst") { LinkButton("Wróć") { nav.back() } }
+        state.notice?.let { Notice(it, controller::dismissNotice) }
+        Panel {
+            Text(
+                "Tekst lub link trafi na drugie urządzenie jako mały plik .txt.",
+                color = OrangeColors.Muted,
+                fontSize = 14.sp,
+            )
+            VSpace(10.dp)
+            OutlinedTextField(
+                value = nav.textDraft,
+                onValueChange = { nav.textDraft = it.take(100_000) },
+                label = { Text("Tekst") },
+                minLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            VSpace(12.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Wklej ze schowka") {
+                    controller.readClipboard()?.let { nav.textDraft = it.take(100_000) }
+                }
+                PrimaryButton("Wyślij") {
+                    if (nav.textDraft.isNotBlank()) {
+                        controller.sendText(nav.textDraft)
+                        nav.textDraft = ""
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun HistoryScreen(state: HostState, nav: AppNav) {
     ScreenColumn {
         Header("Historia") { LinkButton("Wróć") { nav.back() } }
@@ -449,6 +493,7 @@ fun HistoryScreen(state: HostState, nav: AppNav) {
             Text("Brak transferów.", color = OrangeColors.Muted)
         } else {
             SpacedColumn(gap = 8.dp) { state.history.forEach { TransferRow(it, null) } }
+            DangerButton("Wyczyść historię", Modifier.fillMaxWidth()) { controller.clearHistory() }
         }
     }
 }
@@ -496,6 +541,36 @@ fun SettingsScreen(state: HostState, controller: HostController, nav: AppNav) {
             if (controller.canChooseFolder) {
                 VSpace(10.dp)
                 SecondaryButton("Zmień folder") { controller.chooseSaveFolder() }
+            }
+        }
+
+        Panel {
+            SectionTitle("Zapamiętane urządzenia")
+            VSpace(4.dp)
+            Text(
+                "Te urządzenia łączą się z Tobą bez pytania o zgodę.",
+                color = OrangeColors.Muted,
+                fontSize = 13.sp,
+            )
+            VSpace(8.dp)
+            if (state.trusted.isEmpty()) {
+                Text("Brak. Wybierz „Zezwól i zapamiętaj”, gdy ktoś poprosi o dostęp.", color = OrangeColors.Muted, fontSize = 14.sp)
+            } else {
+                SpacedColumn(gap = 8.dp) {
+                    state.trusted.forEach { device ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(OrangeColors.Raised)
+                                .padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(device.name, color = OrangeColors.Text, modifier = Modifier.weight(1f))
+                            LinkButton("Zapomnij") { controller.forgetTrusted(device.id) }
+                        }
+                    }
+                }
             }
         }
 

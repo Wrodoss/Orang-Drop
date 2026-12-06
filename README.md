@@ -31,6 +31,15 @@ Push to GitHub, open **Actions**, pick the latest run of the workflow and downlo
 On first start Windows Firewall asks whether OrangeDrop may use the network: allow **private networks**.
 The Android APK is signed with the key in `android/orangedrop.jks` so new builds install over old ones.
 
+## What it can do
+
+- Send many files and many folders at once (folders keep their structure); drop them onto the Windows window.
+- Android: *Share → OrangeDrop* from any app (gallery, file manager, browser), or pick files/folders inside the app.
+- Send text or a link (arrives as a small `.txt`).
+- Receivers: the app (device list, QR, address+code) or any browser; one **zip** with everything for browsers.
+- Remembered devices: *Zezwól i zapamiętaj* once, then that device connects without asking (revocable in settings).
+- Interrupted downloads resume by themselves; history and settings survive restarts; a notification says what arrived.
+
 ## Using it
 
 - **Phone → computer:** phone: *Wyślij pliki* → pick files. Computer: open the shown address in a
@@ -90,6 +99,5 @@ A Gradle wrapper is not committed (it needs a binary jar); run `gradle wrapper` 
 
 ## Known limits
 
-- No folder sharing from Android yet (single files only); folder upload to the receiver works.
-- "Download all" in the browser starts the downloads one by one (no zip yet).
-- Transfer history lives in memory (cleared when the app closes).
+- Files shared from another app's *Share* menu are readable only while OrangeDrop stays open (Android grants them temporarily).
+- Speed on a real network has not been measured yet.

@@ -15,6 +15,7 @@ class ContentUriSource(
     override val name: String,
     override val size: Long,
     override val mimeType: String?,
+    override val relativePath: String? = null,
 ) : FileSource {
 
     override fun open(offset: Long): InputStream {

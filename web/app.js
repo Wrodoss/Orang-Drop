@@ -143,7 +143,7 @@
       var row = el('li', 'row');
       row.appendChild(el('span', 'badge', OD.extensionBadge(file.name)));
       var info = el('div');
-      info.appendChild(el('div', 'name', file.name));
+      info.appendChild(el('div', 'name', file.path || file.name));
       info.appendChild(el('div', 'meta', OD.formatBytes(file.size)));
       row.appendChild(info);
       var link = el('a', 'btn primary', T.download);
@@ -472,21 +472,6 @@
     }));
   }
 
-  /* ---------- download all ---------- */
-  function downloadAll() {
-    if (!state) return;
-    state.files.forEach(function (file, i) {
-      setTimeout(function () {
-        var a = document.createElement('a');
-        a.href = '/api/files/' + encodeURIComponent(file.id);
-        a.setAttribute('download', file.name);
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }, i * 600);
-    });
-  }
-
   /* ---------- wire up ---------- */
   function init() {
     var pin = $('pin');
@@ -504,7 +489,6 @@
     $('input-files').addEventListener('change', function (e) { enqueue(fromInput(e.target)); });
     $('input-folder').addEventListener('change', function (e) { enqueue(fromInput(e.target)); });
     $('cancel-all').addEventListener('click', function () { uploads.slice().forEach(cancelUpload); });
-    $('download-all').addEventListener('click', downloadAll);
 
     var drop = $('drop');
     ['dragenter', 'dragover'].forEach(function (name) {

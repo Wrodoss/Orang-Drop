@@ -1,6 +1,10 @@
 package app.orangedrop.core
 
 import java.io.File
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -53,6 +57,8 @@ data class HostSnapshot(
     val devices: List<DiscoveredDevice> = emptyList(),
     /** Devices asking this one for access, waiting for Allow / Deny. */
     val requests: List<AccessRequest> = emptyList(),
+    /** Devices this one remembers, so they connect without a prompt. */
+    val trusted: List<TrustedDevice> = emptyList(),
     /** Short, user-facing message (Polish) about the last notable event. */
     val notice: String? = null,
 )
@@ -69,6 +75,8 @@ class HostCoordinator(
     private val lan: LanProbe = SystemLanProbe,
     /** How this device is called on other screens ("Pixel 8", "KOMPUTER-JAN"). */
     private val deviceName: String = "Urządzenie",
+    /** Where history, remembered devices and this device's id are kept between runs. */
+    store: KeyValueStore = MemoryStore(),
     private val onFileReceived: suspend (ReceivedFile) -> Unit = {},
 ) {
     private val state = MutableStateFlow(HostSnapshot(settings = initialSettings))
@@ -85,12 +93,17 @@ class HostCoordinator(
     private var remote: RemoteClient? = null
     private var remoteJob: Job? = null
 
+    private val identity = DeviceIdentity(store)
+    private val trusted = TrustedDevices(store)
+    private val knownHosts = KnownHosts(store)
+    private val historyStore = HistoryStore(store)
+
     private val hostActive = MutableStateFlow<List<TransferInfo>>(emptyList())
     private val hostHistory = MutableStateFlow<List<TransferInfo>>(emptyList())
-    private val pastHistory = MutableStateFlow<List<TransferInfo>>(emptyList())
+    private val pastHistory = MutableStateFlow(historyStore.load())
     private val clientTracker = TransferTracker()
-    private val announcer = DiscoveryAnnouncer(scope)
-    private val listener = DiscoveryListener(scope, ownId = { announcer.instanceId })
+    private val announcer = DiscoveryAnnouncer(scope, identity.id)
+    private val listener = DiscoveryListener(scope, ownId = { identity.id })
 
     private val networkPoller: Job = scope.launch {
         while (isActive) {
@@ -104,7 +117,12 @@ class HostCoordinator(
         listener.found.collect { found -> state.update { it.copy(devices = found) } }
     }
 
+    private val trustedCollector: Job = scope.launch {
+        trusted.devices.collect { list -> state.update { it.copy(trusted = list) } }
+    }
+
     private val transferMerger: Job = scope.launch {
+        var lastSaved: List<TransferInfo>? = null
         combine(
             hostActive, clientTracker.active, hostHistory, clientTracker.history, pastHistory,
         ) { hostRunning, clientRunning, hostDone, clientDone, earlier ->
@@ -114,6 +132,10 @@ class HostCoordinator(
             (hostRunning + clientRunning) to history
         }.collect { (active, history) ->
             state.update { it.copy(active = active, history = history) }
+            if (history != lastSaved) {
+                lastSaved = history
+                historyStore.save(history)
+            }
         }
     }
 
@@ -139,7 +161,9 @@ class HostCoordinator(
         var started: OrangeServer? = null
         var lastError: ServerStartException? = null
         for (port in listOf(settings.port, 8080, 0).distinct()) {
-            val candidate = OrangeServer(baseConfig.copy(port = port), scope, lan = lan)
+            val candidate = OrangeServer(
+                baseConfig.copy(port = port), scope, lan = lan, hostId = identity.id, trust = trusted,
+            )
             files.forEach { candidate.shares.add(it) }
             try {
                 candidate.start()
@@ -189,6 +213,10 @@ class HostCoordinator(
         server?.shares?.remove(id)
     }
 
+    fun removeFiles(ids: List<String>) {
+        server?.shares?.removeAll(ids)
+    }
+
     // ---- connecting to another device ---------------------------------------------------------
 
     /** Signs in to another device by address + code (or a pasted join link). */
@@ -215,13 +243,25 @@ class HostCoordinator(
         if (on) listener.start() else listener.stop()
     }
 
-    /** The host's answer to a device that asked for access. */
-    fun answerAccess(id: String, allow: Boolean) {
-        server?.answerAccess(id, allow)
+    /** The host's answer to a device that asked for access; [remember] lets that device in without asking next time. */
+    fun answerAccess(id: String, allow: Boolean, remember: Boolean = false) {
+        server?.answerAccess(id, allow, remember)
+    }
+
+    fun forgetTrusted(id: String) {
+        trusted.forget(id)
+    }
+
+    /** Wipes the transfer history here and on disk. */
+    fun clearHistory() {
+        server?.tracker?.clearHistory()
+        clientTracker.clearHistory()
+        hostHistory.value = emptyList()
+        pastHistory.value = emptyList()
     }
 
     private suspend fun runConnect(rawAddress: String, attempt: suspend (RemoteClient) -> ConnectResult): Boolean {
-        val client = RemoteClient(clientTracker)
+        val client = RemoteClient(clientTracker, knownHosts)
         val allowed = mutex.withLock {
             if (server != null || remote != null) {
                 false
@@ -310,6 +350,7 @@ class HostCoordinator(
         networkPoller.cancel()
         transferMerger.cancel()
         deviceCollector.cancel()
+        trustedCollector.cancel()
         announcer.stop()
         listener.stop()
         remoteJob?.cancel()
@@ -457,5 +498,69 @@ class HostCoordinator(
         const val REMOTE_POLL_MS = 2_500L
         const val REMOTE_MAX_FAILURES = 3
         const val HISTORY_LIMIT = 100
+    }
+}
+
+@Serializable
+private data class StoredTransfer(
+    val id: String,
+    val name: String,
+    val upload: Boolean,
+    val total: Long? = null,
+    val done: Long,
+    val status: String,
+    val startedAt: Long,
+    val finishedAt: Long? = null,
+    val message: String? = null,
+)
+
+/** Keeps the finished transfers between runs (names and sizes only, on this device). */
+private class HistoryStore(private val store: KeyValueStore) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun load(): List<TransferInfo> = try {
+        store.get(KEY)?.let { text ->
+            json.decodeFromString<List<StoredTransfer>>(text).mapNotNull { t ->
+                val status = runCatching { TransferStatus.valueOf(t.status) }.getOrNull()
+                if (status == null || status == TransferStatus.ACTIVE) {
+                    null
+                } else {
+                    TransferInfo(
+                        id = t.id,
+                        name = t.name,
+                        direction = if (t.upload) TransferDirection.UPLOAD else TransferDirection.DOWNLOAD,
+                        totalBytes = t.total,
+                        doneBytes = t.done,
+                        speedBytesPerSec = 0,
+                        etaSeconds = null,
+                        status = status,
+                        startedAtMs = t.startedAt,
+                        finishedAtMs = t.finishedAt,
+                        message = t.message,
+                    )
+                }
+            }
+        } ?: emptyList()
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    fun save(history: List<TransferInfo>) {
+        val stored = history.filter { it.status != TransferStatus.ACTIVE }.take(LIMIT).map {
+            StoredTransfer(
+                it.id, it.name, it.direction == TransferDirection.UPLOAD, it.totalBytes, it.doneBytes,
+                it.status.name, it.startedAtMs, it.finishedAtMs, it.message,
+            )
+        }
+        try {
+            store.put(KEY, json.encodeToString(stored))
+        } catch (e: Exception) {
+            // Persistence is best-effort.
+        }
+    }
+
+    private companion object {
+        const val KEY = "history"
+        const val LIMIT = 100
     }
 }

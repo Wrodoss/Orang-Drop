@@ -1,18 +1,22 @@
 package app.orangedrop.desktop
 
+import app.orangedrop.core.FileKeyValueStore
 import app.orangedrop.core.FileSource
+import app.orangedrop.core.FolderScanner
 import app.orangedrop.core.HostCoordinator
 import app.orangedrop.core.HostMode
 import app.orangedrop.core.HostSettings
 import app.orangedrop.core.JavaFileSource
 import app.orangedrop.core.QrEncoder
 import app.orangedrop.core.ServerPhase
+import app.orangedrop.core.TextShare
 import app.orangedrop.ui.HostController
 import app.orangedrop.ui.HostState
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.util.prefs.Preferences
@@ -31,6 +35,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class DesktopHostController(private val scope: CoroutineScope) : HostController {
     private val prefs: Preferences = Preferences.userRoot().node("orangedrop")
+    private val notifier = DesktopNotifier()
 
     private val coordinator: HostCoordinator = HostCoordinator(
         scope = scope,
@@ -40,6 +45,8 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
             saveDir = File(prefs.get("saveDir", defaultSaveDir().absolutePath)),
         ),
         deviceName = computerName(),
+        store = FileKeyValueStore(stateDir()),
+        onFileReceived = { received -> notifier.received(received.file.name) { openSaveFolderNow() } },
         persistSettings = { s ->
             prefs.putInt("port", s.port)
             prefs.putInt("idle", s.idleMinutes)
@@ -57,22 +64,39 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
         .stateIn(scope, SharingStarted.Eagerly, coordinator.snapshot.value.toUi())
 
     override fun startSend() {
-        scope.launch {
-            val sources = pickFiles()
-            if (sources.isEmpty()) return@launch
-            if (coordinator.snapshot.value.phase != ServerPhase.STOPPED) {
-                coordinator.addFiles(sources)
-            } else {
-                coordinator.start(HostMode.SEND, sources)
-            }
-        }
+        scope.launch { shareSources(pickFiles()) }
     }
 
+    override fun startSendFolder() {
+        scope.launch { shareRoots(pickFolders()) }
+    }
+
+    override fun addFolder() {
+        scope.launch { shareRoots(pickFolders()) }
+    }
+
+    /** Files or folders dropped onto the window. */
+    fun onFilesDropped(files: List<File>) {
+        scope.launch { shareRoots(files) }
+    }
+
+    override fun sendText(text: String) {
+        if (text.isBlank()) return
+        scope.launch { shareSources(listOf(TextShare.create(text))) }
+    }
+
+    override fun readClipboard(): String? = try {
+        Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+    } catch (e: Exception) {
+        null
+    }
+
+    override fun forgetTrusted(id: String) = coordinator.forgetTrusted(id)
+
+    override fun clearHistory() = coordinator.clearHistory()
+
     override fun addFiles() {
-        scope.launch {
-            val sources = pickFiles()
-            if (sources.isNotEmpty()) coordinator.addFiles(sources)
-        }
+        scope.launch { shareSources(pickFiles()) }
     }
 
     override fun startReceive() {
@@ -101,13 +125,14 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
 
     override fun cancelConnect() = coordinator.cancelConnect()
 
-    override fun answerAccess(id: String, allow: Boolean) = coordinator.answerAccess(id, allow)
+    override fun answerAccess(id: String, allow: Boolean, remember: Boolean) =
+        coordinator.answerAccess(id, allow, remember)
 
     override fun stop() {
         scope.launch { coordinator.stop() }
     }
 
-    override fun removeFile(id: String) = coordinator.removeFile(id)
+    override fun removeFiles(ids: List<String>) = coordinator.removeFiles(ids)
 
     override fun cancelTransfer(id: String) = coordinator.cancelTransfer(id)
 
@@ -155,6 +180,42 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
             }
         }
         coordinator.close()
+        notifier.dispose()
+    }
+
+    /** Adds to the running share, or starts a new one. */
+    private suspend fun shareSources(sources: List<FileSource>) {
+        if (sources.isEmpty()) return
+        if (coordinator.snapshot.value.phase != ServerPhase.STOPPED) {
+            coordinator.addFiles(sources)
+        } else {
+            coordinator.start(HostMode.SEND, sources)
+        }
+    }
+
+    /** Walks folders (and takes loose files) off the UI thread, keeping the folder structure. */
+    private suspend fun shareRoots(roots: List<File>) {
+        if (roots.isEmpty()) return
+        shareSources(withContext(Dispatchers.IO) { FolderScanner.scanAll(roots) })
+    }
+
+    private suspend fun pickFolders(): List<File> = withContext(Dispatchers.Swing) {
+        val start = coordinator.snapshot.value.settings.saveDir.parentFile ?: File(System.getProperty("user.home"))
+        val chooser = JFileChooser(start)
+        chooser.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+        chooser.isMultiSelectionEnabled = true
+        chooser.dialogTitle = "Wybierz foldery do udostępnienia"
+        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFiles.toList() else emptyList()
+    }
+
+    private fun openSaveFolderNow() {
+        val dir = coordinator.snapshot.value.settings.saveDir
+        try {
+            dir.mkdirs()
+            Desktop.getDesktop().open(dir)
+        } catch (e: Exception) {
+            // ignore
+        }
     }
 
     private suspend fun pickFiles(): List<FileSource> = withContext(Dispatchers.Swing) {
@@ -172,6 +233,11 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
                 } catch (e: Exception) {
                     "Komputer"
                 }
+
+        fun stateDir(): File {
+            val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
+            return if (appData != null) File(appData, "OrangeDrop") else File(System.getProperty("user.home"), ".orangedrop")
+        }
 
         fun defaultSaveDir(): File {
             val home = File(System.getProperty("user.home"))

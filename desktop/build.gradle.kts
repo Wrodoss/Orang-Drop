@@ -15,6 +15,7 @@ dependencies {
     implementation(project(":ui"))
     implementation(compose.desktop.currentOs)
     implementation(compose.runtime)
+    implementation(compose.foundation)
     implementation(compose.ui)
     implementation(libs.coroutines.swing)
 }

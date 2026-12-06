@@ -1,5 +1,6 @@
 package app.orangedrop.core
 
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -13,6 +14,9 @@ interface FileSource {
     val size: Long
     val mimeType: String?
 
+    /** Path inside a shared folder ("Photos/2024/a.jpg"); null for a single file. */
+    val relativePath: String? get() = null
+
     /** Opens a fresh stream starting at [offset] bytes. The caller closes it. */
     fun open(offset: Long = 0): InputStream
 }
@@ -21,6 +25,7 @@ class JavaFileSource(
     private val file: File,
     override val name: String = file.name,
     override val mimeType: String? = null,
+    override val relativePath: String? = null,
 ) : FileSource {
     override val size: Long get() = file.length()
 
@@ -33,6 +38,30 @@ class JavaFileSource(
             throw e
         }
         return input
+    }
+}
+
+/** A small in-memory item, e.g. a piece of text shared as "Tekst.txt". */
+class BytesSource(
+    override val name: String,
+    private val bytes: ByteArray,
+    override val mimeType: String? = "text/plain",
+) : FileSource {
+    override val size: Long get() = bytes.size.toLong()
+
+    override fun open(offset: Long): InputStream {
+        val input = ByteArrayInputStream(bytes)
+        if (offset > 0) input.skip(offset)
+        return input
+    }
+}
+
+/** Shares a piece of text (or a link) as a small .txt file named after the current time. */
+object TextShare {
+    fun create(text: String): BytesSource {
+        val now = java.time.LocalTime.now()
+        val stamp = now.hour.toString().padStart(2, '0') + "-" + now.minute.toString().padStart(2, '0')
+        return BytesSource("Tekst $stamp.txt", text.toByteArray(Charsets.UTF_8))
     }
 }
 

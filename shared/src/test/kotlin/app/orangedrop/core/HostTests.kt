@@ -21,12 +21,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
-/** Pretends the machine is on a Wi-Fi network whose address is loopback, so real sockets can be used in CI. */
-private class LoopbackProbe(var address: String? = "127.0.0.1", var present: Boolean = true) : LanProbe {
-    override fun bestAddress(): String? = address
-    override fun isPresent(ip: String): Boolean = present
-}
-
 private class HttpResult(val code: Int, val headers: Map<String?, List<String>>, val body: ByteArray)
 
 private fun httpGet(url: String, cookie: String? = null, range: String? = null): HttpResult {
@@ -357,7 +351,7 @@ class RemoteClientTest {
     @Test fun listingWithoutSessionReportsExpired() = runBlocking<Unit> {
         val client = RemoteClient(TransferTracker())
         assertEquals(ListResult.SessionExpired, client.listFiles())
-        assertEquals(DownloadResult.Failed("not_connected"), client.download(RemoteFile("x", "x", 1), dir))
+        assertEquals(DownloadResult.Failed("not_connected"), client.download(RemoteFile("x", "x", "x", 1), dir))
     }
 }
 

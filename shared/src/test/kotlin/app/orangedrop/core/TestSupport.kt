@@ -16,3 +16,9 @@ class TestSink(var cancelled: Boolean = false) : TransferSink {
 
 fun newTempDir(prefix: String = "orangedrop-test"): File =
     Files.createTempDirectory(prefix).toFile()
+
+/** Pretends the machine is on a Wi-Fi network whose address is loopback, so real sockets can be used in CI. */
+class LoopbackProbe(var address: String? = "127.0.0.1", var present: Boolean = true) : LanProbe {
+    override fun bestAddress(): String? = address
+    override fun isPresent(ip: String): Boolean = present
+}

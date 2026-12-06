@@ -2,6 +2,7 @@ package app.orangedrop.android
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.provider.MediaStore
 import app.orangedrop.core.MimeTypes
 import app.orangedrop.core.ReceivedFile
@@ -14,7 +15,8 @@ import java.io.IOException
 object MediaStoreExport {
     const val FOLDER = "Download/OrangeDrop"
 
-    fun export(context: Context, received: ReceivedFile) {
+    /** Returns the public Uri of the exported file, or null if it stayed in the app folder. */
+    fun export(context: Context, received: ReceivedFile): Uri? {
         val resolver = context.contentResolver
         val sub = received.relativePath.substringBeforeLast('/', "")
         val relative = if (sub.isEmpty()) FOLDER else "$FOLDER/$sub"
@@ -26,7 +28,7 @@ object MediaStoreExport {
             put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
         try {
             val out = resolver.openOutputStream(uri) ?: throw IOException("Cannot write $uri")
             out.use { target -> received.file.inputStream().use { it.copyTo(target, 256 * 1024) } }
@@ -34,9 +36,11 @@ object MediaStoreExport {
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             received.file.delete()
+            return uri
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             // The original stays in the app folder, so nothing is lost.
+            return null
         }
     }
 }
