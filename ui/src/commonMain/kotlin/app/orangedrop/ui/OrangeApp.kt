@@ -27,7 +27,7 @@ fun OrangeApp(controller: HostController, nav: AppNav = remember { AppNav() }) {
                         nav.screen == Screen.CONNECT -> ConnectScreen(state, controller, nav)
                         nav.screen == Screen.TEXT -> TextScreen(state, controller, nav)
                         nav.screen == Screen.SETTINGS -> SettingsScreen(state, controller, nav)
-                        nav.screen == Screen.HISTORY -> HistoryScreen(state, nav)
+                        nav.screen == Screen.HISTORY -> HistoryScreen(state, controller, nav)
                         else -> HomeScreen(state, controller, nav)
                     }
                 }

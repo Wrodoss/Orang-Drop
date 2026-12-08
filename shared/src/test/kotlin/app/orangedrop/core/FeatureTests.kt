@@ -51,7 +51,7 @@ class FolderAndPathTest {
         write("Photos/a.jpg")
         write("Photos/2024/b.jpg")
         write("Photos/2024/deep/c.jpg")
-        val paths = FolderScanner.scan(File(dir, "Photos")).map { it.relativePath }.sorted()
+        val paths = FolderScanner.scan(File(dir, "Photos")).map { it.relativePath.orEmpty() }.sorted()
         assertEquals(listOf("Photos/2024/b.jpg", "Photos/2024/deep/c.jpg", "Photos/a.jpg"), paths)
     }
 
