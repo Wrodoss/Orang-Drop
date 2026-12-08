@@ -28,7 +28,27 @@ jobs:
           choco install wixtoolset --no-progress -y
           "C:\Program Files (x86)\WiX Toolset v3.14\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Build installer and portable app (Java runtime is bundled)
-        run: gradle :desktop:packageExe :desktop:createDistributable --no-daemon --stacktrace
+        shell: pwsh
+        run: |
+          gradle :desktop:packageExe :desktop:createDistributable --no-daemon --console=plain 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
+      - name: Show errors on the run summary
+        if: failure()
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_STEP_SUMMARY '### Gradle errors (copy this)'
+          Add-Content $env:GITHUB_STEP_SUMMARY '```'
+          Select-String -Path build.log -Pattern '^e: ' | Select-Object -First 60 | ForEach-Object { Add-Content $env:GITHUB_STEP_SUMMARY $_.Line }
+          Add-Content $env:GITHUB_STEP_SUMMARY '--- failed tasks ---'
+          Select-String -Path build.log -Pattern 'FAILED|What went wrong|Execution failed|Could not' -Context 0,2 | Select-Object -First 40 | ForEach-Object { Add-Content $env:GITHUB_STEP_SUMMARY $_.Line }
+          Add-Content $env:GITHUB_STEP_SUMMARY '```'
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
       - name: Collect files
         shell: pwsh
         run: |

@@ -22,7 +22,27 @@ jobs:
         with:
           gradle-version: 8.14.3
       - name: Build signed release APK
-        run: gradle :android:assembleRelease --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle :android:assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
+      - name: Show errors on the run summary
+        if: failure()
+        run: |
+          {
+            echo '### Gradle errors (copy this)'
+            echo '```'
+            grep -E '^e: ' build.log | sed 's#file:///home/runner/work/[^/]*/[^/]*/##' | head -60
+            echo '--- failed tasks / tests ---'
+            grep -E 'FAILED|What went wrong|Execution failed|AssertionFailedError|Could not' -A2 build.log | head -80
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
       - name: Collect APK
         run: |
           mkdir -p dist

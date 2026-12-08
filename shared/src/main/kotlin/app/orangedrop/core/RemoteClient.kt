@@ -237,7 +237,7 @@ class RemoteClient(
                         val answer = parseObject(poll.body)
                         when (answer?.text("status")) {
                             "approved" -> {
-                                val hostProof = answer.text("hostProof")
+                                val hostProof = answer?.text("hostProof")
                                 if (hostProof != null) {
                                     // The host says it recognised us, so it must prove it knows our key.
                                     val expected = if (known != null && sentNonce != null) TrustCrypto.hostProof(known.key, sentNonce) else null
@@ -245,7 +245,7 @@ class RemoteClient(
                                         return ConnectResult.UntrustedHost
                                     }
                                 }
-                                rememberHost(hostId, ephemeral, answer.text("trustRef"), answer.text("hostPub"))
+                                rememberHost(hostId, ephemeral, answer?.text("trustRef"), answer?.text("hostPub"))
                                 return finishSignIn(target, cookieFrom(poll))
                             }
                             "denied" -> return ConnectResult.Denied
