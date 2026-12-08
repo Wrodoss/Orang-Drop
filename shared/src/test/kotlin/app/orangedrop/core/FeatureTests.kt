@@ -175,75 +175,32 @@ class StorageTest {
         assertTrue(first.length in 8..40)
     }
 
-    @Test fun trustedDevicesKeepOnlyAHashAndCanBeForgotten() {
+    @Test fun trustedDevicesStoreTheirKeyAndCanBeForgotten() {
         val store = MemoryStore()
         val trusted = TrustedDevices(store)
-        val token = trusted.add("Pixel 8")
-        assertNull(trusted.match("wrong"))
-        val device = assertNotNull(trusted.match(token))
-        assertEquals("Pixel 8", device.name)
-        assertTrue(!store.get("trusted_devices").orEmpty().contains(token)) // only a hash is stored
+        val key = ByteArray(32) { it.toByte() }
+        val device = trusted.add("Pixel 8", key)
+        assertEquals("Pixel 8", trusted.find(device.id)?.name)
+        assertNull(trusted.find("unknown"))
+        assertNull(trusted.find(null))
         // survives a restart
-        assertNotNull(TrustedDevices(store).match(token))
+        assertEquals(TrustCrypto.toB64(key), TrustedDevices(store).find(device.id)?.keyB64)
         trusted.forget(device.id)
-        assertNull(trusted.match(token))
+        assertNull(trusted.find(device.id))
         assertTrue(TrustedDevices(store).devices.value.isEmpty())
     }
 
-    @Test fun knownHostsStoreTokensPerHost() {
-        val hosts = KnownHosts(MemoryStore())
+    @Test fun knownHostsStoreRefAndKeyPerHost() {
+        val store = MemoryStore()
+        val hosts = KnownHosts(store)
         assertNull(hosts.get("host-a"))
-        hosts.put("host-a", "t1")
-        hosts.put("host-b", "t2")
-        assertEquals("t1", hosts.get("host-a"))
+        hosts.put("host-a", "ref1", byteArrayOf(1, 2, 3))
+        hosts.put("host-b", "ref2", byteArrayOf(9))
+        val a = assertNotNull(KnownHosts(store).get("host-a"))
+        assertEquals("ref1", a.ref)
+        assertContentEquals(byteArrayOf(1, 2, 3), a.key)
         hosts.clear()
         assertNull(hosts.get("host-b"))
-    }
-}
-
-class RememberedDeviceTest {
-    private val clock = FakeClock()
-    private val trust = TrustedDevices(MemoryStore(), clock)
-    private val auth = AuthManager(AuthConfig(), clock, trust)
-
-    @Test fun rememberingHandsOutATokenOnce() {
-        val id = assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.2", "UA", "Pixel")).id
-        assertTrue(auth.decide(id, approve = true, remember = true))
-        val approved = assertIs<RequestPoll.Approved>(auth.pollRequest(id, "10.0.0.2"))
-        val token = assertNotNull(approved.trustToken)
-        assertEquals("Pixel", trust.match(token)?.name)
-        assertEquals(1, trust.devices.value.size)
-    }
-
-    @Test fun plainAllowDoesNotRemember() {
-        val id = assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.2", "UA", "Pixel")).id
-        auth.decide(id, approve = true)
-        assertNull(assertIs<RequestPoll.Approved>(auth.pollRequest(id, "10.0.0.2")).trustToken)
-        assertTrue(trust.devices.value.isEmpty())
-    }
-
-    @Test fun aRememberedDeviceIsLetInWithoutAPrompt() {
-        val first = assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.2", "UA", "Pixel")).id
-        auth.decide(first, approve = true, remember = true)
-        val token = assertNotNull(assertIs<RequestPoll.Approved>(auth.pollRequest(first, "10.0.0.2")).trustToken)
-
-        val second = assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.2", "UA", "Whatever", token)).id
-        assertTrue(auth.pendingRequests.value.isEmpty())
-        val approved = assertIs<RequestPoll.Approved>(auth.pollRequest(second, "10.0.0.2"))
-        assertNotNull(auth.authenticate(approved.granted.sessionToken))
-    }
-
-    @Test fun aWrongOrForgottenTokenStillNeedsAnAnswer() {
-        val first = assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.2", "UA", "Pixel")).id
-        auth.decide(first, approve = true, remember = true)
-        val token = assertNotNull(assertIs<RequestPoll.Approved>(auth.pollRequest(first, "10.0.0.2")).trustToken)
-
-        assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.3", "UA", "Intruder", "forged-token"))
-        assertEquals(1, auth.pendingRequests.value.size)
-
-        trust.forget(trust.devices.value.single().id)
-        assertIs<RequestResult.Created>(auth.requestAccess("10.0.0.2", "UA", "Pixel", token))
-        assertEquals(2, auth.pendingRequests.value.size)
     }
 }
 

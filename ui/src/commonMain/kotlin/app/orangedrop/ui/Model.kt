@@ -45,6 +45,9 @@ data class UiTrusted(val id: String, val name: String)
 /** Another device on the network that is sharing files right now. */
 data class UiDevice(val id: String, val name: String, val address: String)
 
+/** A device connected to this one right now; the host can disconnect it. */
+data class UiConnected(val id: String, val label: String, val address: String)
+
 /** A device asking this one for access; the user answers Allow or Deny. */
 data class UiAccessRequest(val id: String, val label: String, val address: String)
 
@@ -54,6 +57,10 @@ data class UiRemote(
     val connecting: Boolean,
     val canDownload: Boolean,
     val files: List<UiFile>,
+    val batchTotal: Int = 0,
+    val batchDone: Int = 0,
+    val testingSpeed: Boolean = false,
+    val speedBytesPerSec: Long? = null,
 )
 
 data class HostState(
@@ -65,6 +72,7 @@ data class HostState(
     val joinUrl: String? = null,
     val pin: String? = null,
     val devices: Int = 0,
+    val connected: List<UiConnected> = emptyList(),
     val files: List<UiFile> = emptyList(),
     val items: List<UiShareItem> = emptyList(),
     val trusted: List<UiTrusted> = emptyList(),
@@ -126,6 +134,12 @@ interface HostController {
 
     /** Stop waiting for the other device's approval. */
     fun cancelConnect()
+
+    /** Disconnect one device from this host (its next request is refused). */
+    fun kickDevice(id: String)
+
+    /** Measure the real speed of the connection to the device we are connected to. */
+    fun runSpeedTest()
 
     /** Answer a device that asked this one for access. */
     fun answerAccess(id: String, allow: Boolean, remember: Boolean)

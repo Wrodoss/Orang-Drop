@@ -87,11 +87,12 @@ class DeviceIdentity(store: KeyValueStore) {
 }
 
 @Serializable
-data class TrustedDevice(val id: String, val name: String, val tokenHash: String, val addedAtMs: Long)
+data class TrustedDevice(val id: String, val name: String, val keyB64: String, val addedAtMs: Long)
 
 /**
- * Devices the host chose to remember. The host keeps only a hash of each device's long random token;
- * a device presenting its token is let in without a prompt. Forgetting a device revokes it.
+ * Devices the host chose to remember, each with the key derived during that approval.
+ * A device is let in without a prompt only if it proves it owns the key (see [TrustCrypto]).
+ * Forgetting a device deletes its key, which revokes it.
  */
 class TrustedDevices(private val store: KeyValueStore, private val clock: Clock = Clock.SYSTEM) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -105,20 +106,14 @@ class TrustedDevices(private val store: KeyValueStore, private val clock: Clock 
         emptyList()
     }
 
-    /** Remembers a device and returns its secret token (shown to that device once). */
     @Synchronized
-    fun add(name: String): String {
-        val token = Tokens.randomUrlSafe(32)
-        val device = TrustedDevice(Tokens.randomHex(6), name.take(40), Tokens.sha256Hex(token), clock.nowMs())
+    fun add(name: String, key: ByteArray): TrustedDevice {
+        val device = TrustedDevice(Tokens.randomHex(6), name.take(40), TrustCrypto.toB64(key), clock.nowMs())
         save(state.value + device)
-        return token
+        return device
     }
 
-    fun match(token: String?): TrustedDevice? {
-        if (token.isNullOrEmpty() || token.length > 200) return null
-        val hash = Tokens.sha256Hex(token)
-        return state.value.firstOrNull { Tokens.constantTimeEquals(it.tokenHash, hash) }
-    }
+    fun find(id: String?): TrustedDevice? = if (id.isNullOrEmpty()) null else state.value.firstOrNull { it.id == id }
 
     @Synchronized
     fun forget(id: String) {
@@ -135,16 +130,29 @@ class TrustedDevices(private val store: KeyValueStore, private val clock: Clock 
     }
 }
 
-/** Tokens other hosts gave this device, keyed by the host's id, so reconnecting needs no tap. */
+/** What a host gave this device when it chose to remember it: a reference and the shared key. */
+class KnownHost(val ref: String, val key: ByteArray)
+
+/** Hosts that remember this device, keyed by the host's id, so reconnecting needs no tap. */
 class KnownHosts(private val store: KeyValueStore) {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Synchronized
-    fun get(hostId: String): String? = read()[hostId]
+    fun get(hostId: String): KnownHost? {
+        val raw = read()[hostId] ?: return null
+        val ref = raw.substringBefore('|', "")
+        val encoded = raw.substringAfter('|', "")
+        if (ref.isEmpty() || encoded.isEmpty()) return null
+        return try {
+            KnownHost(ref, TrustCrypto.fromB64(encoded))
+        } catch (e: IllegalArgumentException) {
+            null
+        }
+    }
 
     @Synchronized
-    fun put(hostId: String, token: String) {
-        store.put(KEY, json.encodeToString(read() + (hostId to token)))
+    fun put(hostId: String, ref: String, key: ByteArray) {
+        store.put(KEY, json.encodeToString(read() + (hostId to (ref + "|" + TrustCrypto.toB64(key)))))
     }
 
     @Synchronized

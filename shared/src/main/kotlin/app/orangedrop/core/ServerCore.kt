@@ -40,6 +40,21 @@ internal class ServerCore(
     val tracker = TransferTracker(clock)
     val uploads: UploadStore? = config.saveDir?.let { UploadStore(it, config.maxUploadBytes) }
 
+    /**
+     * Host header values this server answers to (its own address and localhost). Requests for any other
+     * name are refused, which stops DNS-rebinding tricks from a web page reaching this server.
+     * Empty = no check (used by in-process tests).
+     */
+    @Volatile
+    var allowedHosts: Set<String> = emptySet()
+
+    fun hostAllowed(headerValue: String?): Boolean {
+        val allowed = allowedHosts
+        if (allowed.isEmpty() || headerValue == null) return true
+        val host = headerValue.substringBefore(':').trim().lowercase()
+        return host == "localhost" || host in allowed
+    }
+
     @Volatile
     var lastActivityMs: Long = clock.nowMs()
         private set

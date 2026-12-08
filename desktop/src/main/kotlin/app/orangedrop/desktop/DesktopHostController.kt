@@ -125,6 +125,12 @@ class DesktopHostController(private val scope: CoroutineScope) : HostController 
 
     override fun cancelConnect() = coordinator.cancelConnect()
 
+    override fun kickDevice(id: String) = coordinator.revokeSession(id)
+
+    override fun runSpeedTest() {
+        scope.launch { coordinator.runSpeedTest() }
+    }
+
     override fun answerAccess(id: String, allow: Boolean, remember: Boolean) =
         coordinator.answerAccess(id, allow, remember)
 

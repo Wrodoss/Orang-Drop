@@ -79,29 +79,44 @@ class ShareRegistry {
 
     fun removeAll(ids: Collection<String>) {
         val wanted = ids.toSet()
-        var changed = false
+        var removed: List<SharedFile> = emptyList()
         state.update { list ->
-            val next = list.filterNot { it.id in wanted }
-            changed = next.size != list.size
-            next
+            removed = list.filter { it.id in wanted }
+            list.filterNot { it.id in wanted }
         }
-        if (changed) revisionCounter.incrementAndGet()
+        if (removed.isNotEmpty()) {
+            revisionCounter.incrementAndGet()
+            releaseAll(removed)
+        }
     }
 
     fun remove(id: String): Boolean {
-        var removed = false
+        var removed: List<SharedFile> = emptyList()
         state.update { list ->
-            val next = list.filterNot { it.id == id }
-            removed = next.size != list.size
-            next
+            removed = list.filter { it.id == id }
+            list.filterNot { it.id == id }
         }
-        if (removed) revisionCounter.incrementAndGet()
-        return removed
+        if (removed.isEmpty()) return false
+        revisionCounter.incrementAndGet()
+        releaseAll(removed)
+        return true
     }
 
     fun clear() {
+        val old = state.value
         state.value = emptyList()
         revisionCounter.incrementAndGet()
+        releaseAll(old)
+    }
+
+    private fun releaseAll(files: List<SharedFile>) {
+        for (file in files) {
+            try {
+                file.source.release()
+            } catch (e: Exception) {
+                // Letting go must never break the session.
+            }
+        }
     }
 
     fun get(id: String): SharedFile? = state.value.firstOrNull { it.id == id }

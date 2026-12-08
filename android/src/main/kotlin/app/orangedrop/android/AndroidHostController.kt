@@ -105,6 +105,12 @@ class AndroidHostController(
 
     override fun cancelConnect() = coordinator.cancelConnect()
 
+    override fun kickDevice(id: String) = coordinator.revokeSession(id)
+
+    override fun runSpeedTest() {
+        scope.launch { coordinator.runSpeedTest() }
+    }
+
     override fun answerAccess(id: String, allow: Boolean, remember: Boolean) =
         coordinator.answerAccess(id, allow, remember)
 
@@ -137,7 +143,11 @@ class AndroidHostController(
     /** Content from Android's Share menu: files, or just text. */
     fun onSharedContent(uris: List<Uri>, text: String?) {
         if (uris.isNotEmpty()) {
-            val sources: List<FileSource> = uris.mapNotNull { ContentUriSource.from(app.contentResolver, it) }
+            // Shared content is readable only while this screen lives, so each file is opened now and kept open.
+            val sources: List<FileSource> = uris.mapIndexedNotNull { index, uri ->
+                val held = if (index < MAX_HELD_FILES) HeldFileSource.hold(app.contentResolver, uri) else null
+                held ?: ContentUriSource.from(app.contentResolver, uri)
+            }
             shareSources(sources)
         } else if (!text.isNullOrBlank()) {
             sendText(text)
@@ -273,4 +283,8 @@ class AndroidHostController(
     override fun dismissNotice() = coordinator.dismissNotice()
 
     override fun qr(text: String): Array<BooleanArray> = QrEncoder.encode(text)
+
+    private companion object {
+        const val MAX_HELD_FILES = 200
+    }
 }

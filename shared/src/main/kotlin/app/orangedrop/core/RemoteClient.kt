@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.security.GeneralSecurityException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.FileAlreadyExistsException
@@ -85,6 +86,9 @@ sealed interface ConnectResult {
     data object Denied : ConnectResult
     data object TimedOut : ConnectResult
     data object Cancelled : ConnectResult
+
+    /** The host claimed to know this device but could not prove it. */
+    data object UntrustedHost : ConnectResult
     data object Unreachable : ConnectResult
     data object NotOrangeDrop : ConnectResult
 }
@@ -98,7 +102,7 @@ sealed interface ListResult {
 sealed interface DownloadResult {
     data class Saved(val received: ReceivedFile) : DownloadResult
 
-    /** reason: "cancelled", "interrupted", "incomplete", "session_expired", "not_connected" or "http_<code>". */
+    /** reason: "cancelled", "interrupted", "incomplete", "no_space", "session_expired", "not_connected" or "http_<code>". */
     data class Failed(val reason: String) : DownloadResult
 }
 
@@ -189,30 +193,37 @@ class RemoteClient(
 
     private suspend fun requestAndWait(target: RemoteTarget, deviceName: String): ConnectResult {
         val base = target.baseUrl
-        // A host that remembered this device earlier lets it in without a prompt.
-        val hostId = try {
-            Json.parseToJsonElement(String(request("$base/api/hello").body, Charsets.UTF_8))
-                .jsonObject["hostId"]?.jsonPrimitive?.contentOrNull
-        } catch (e: Exception) {
-            null
+        val hostId = parseObject(request("$base/api/hello").body)?.text("hostId")
+        val known = hostId?.let { knownHosts?.get(it) }
+
+        // A host that remembered us gets a signed one-time challenge; no secret is ever sent.
+        var challengeNonce: String? = null
+        if (known != null) {
+            val challenge = request("$base/api/challenge")
+            if (challenge.code == 200) challengeNonce = parseObject(challenge.body)?.text("nonce")
         }
-        val knownToken = hostId?.let { knownHosts?.get(it) }
+        val sentNonce = challengeNonce
+        val sentProof = if (known != null && sentNonce != null) TrustCrypto.proof(known.key, sentNonce) else null
+
+        // A fresh key pair lets the host offer to remember us through key agreement.
+        val ephemeral = if (knownHosts != null) TrustCrypto.newKeyPair() else null
+
         val fields = buildMap<String, JsonElement> {
             put("name", JsonPrimitive(deviceName))
-            if (knownToken != null) put("trustToken", JsonPrimitive(knownToken))
+            if (ephemeral != null) put("clientPub", JsonPrimitive(TrustCrypto.toB64(ephemeral.publicEncoded)))
+            if (known != null && sentNonce != null && sentProof != null) {
+                put("trustRef", JsonPrimitive(known.ref))
+                put("nonce", JsonPrimitive(sentNonce))
+                put("proof", JsonPrimitive(sentProof))
+            }
         }
-        val body = JsonObject(fields).toString().toByteArray(Charsets.UTF_8)
-        val created = request("$base/api/request", "POST", null, body)
+        val created = request("$base/api/request", "POST", null, JsonObject(fields).toString().toByteArray(Charsets.UTF_8))
         when (created.code) {
             202 -> Unit
             429 -> return ConnectResult.Locked(created.header("Retry-After")?.toLongOrNull() ?: 60L)
             else -> return ConnectResult.NotOrangeDrop
         }
-        val id = try {
-            Json.parseToJsonElement(String(created.body, Charsets.UTF_8)).jsonObject["id"]?.jsonPrimitive?.contentOrNull
-        } catch (e: Exception) {
-            null
-        } ?: return ConnectResult.NotOrangeDrop
+        val id = parseObject(created.body)?.text("id") ?: return ConnectResult.NotOrangeDrop
 
         val deadline = System.currentTimeMillis() + REQUEST_WAIT_MS
         var failures = 0
@@ -223,20 +234,18 @@ class RemoteClient(
                 failures = 0
                 when (poll.code) {
                     200 -> {
-                        val status = try {
-                            Json.parseToJsonElement(String(poll.body, Charsets.UTF_8)).jsonObject["status"]?.jsonPrimitive?.contentOrNull
-                        } catch (e: Exception) {
-                            null
-                        }
-                        when (status) {
+                        val answer = parseObject(poll.body)
+                        when (answer?.text("status")) {
                             "approved" -> {
-                                val newToken = try {
-                                    Json.parseToJsonElement(String(poll.body, Charsets.UTF_8))
-                                        .jsonObject["trustToken"]?.jsonPrimitive?.contentOrNull
-                                } catch (e: Exception) {
-                                    null
+                                val hostProof = answer.text("hostProof")
+                                if (hostProof != null) {
+                                    // The host says it recognised us, so it must prove it knows our key.
+                                    val expected = if (known != null && sentNonce != null) TrustCrypto.hostProof(known.key, sentNonce) else null
+                                    if (expected == null || !Tokens.constantTimeEquals(expected, hostProof)) {
+                                        return ConnectResult.UntrustedHost
+                                    }
                                 }
-                                if (hostId != null && newToken != null) knownHosts?.put(hostId, newToken)
+                                rememberHost(hostId, ephemeral, answer.text("trustRef"), answer.text("hostPub"))
                                 return finishSignIn(target, cookieFrom(poll))
                             }
                             "denied" -> return ConnectResult.Denied
@@ -253,6 +262,58 @@ class RemoteClient(
             delay(POLL_INTERVAL_MS)
         }
         return ConnectResult.TimedOut
+    }
+
+    /** Finishes the key agreement after the host chose "remember"; any problem just means "not remembered". */
+    private fun rememberHost(hostId: String?, ephemeral: EphemeralKeys?, ref: String?, hostPublicKey: String?) {
+        if (hostId == null || ephemeral == null || ref == null || hostPublicKey == null) return
+        try {
+            val key = TrustCrypto.deriveKey(ephemeral, TrustCrypto.fromB64(hostPublicKey))
+            knownHosts?.put(hostId, ref, key)
+        } catch (e: GeneralSecurityException) {
+            // not remembered
+        } catch (e: IllegalArgumentException) {
+            // not remembered
+        }
+    }
+
+    private fun parseObject(body: ByteArray): JsonObject? = try {
+        Json.parseToJsonElement(String(body, Charsets.UTF_8)).jsonObject
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun JsonObject.text(name: String): String? = this[name]?.jsonPrimitive?.contentOrNull
+
+    /** Measures the real speed of this connection by downloading [megabytes] of filler. Bytes per second, or null. */
+    suspend fun speedTest(megabytes: Int = 16): Long? = withContext(Dispatchers.IO) {
+        val current = session ?: return@withContext null
+        try {
+            val conn = URL("${current.base}/api/speedtest?mb=$megabytes").openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = CONNECT_TIMEOUT_MS
+                conn.readTimeout = READ_TIMEOUT_MS
+                conn.setRequestProperty("Cookie", current.cookie)
+                conn.setRequestProperty("X-OrangeDrop", "1")
+                if (conn.responseCode != 200) return@withContext null
+                val started = System.nanoTime()
+                var total = 0L
+                conn.inputStream.use { input ->
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                    }
+                }
+                val seconds = (System.nanoTime() - started) / 1_000_000_000.0
+                if (total <= 0 || seconds <= 0.0) null else (total / seconds).toLong()
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: IOException) {
+            null
+        }
     }
 
     private fun finishSignIn(target: RemoteTarget, cookie: String?): ConnectResult {
@@ -299,6 +360,11 @@ class RemoteClient(
             var failures = 0
             try {
                 dir.mkdirs()
+                val free = dir.usableSpace
+                if (free != 0L && free < file.size + MIN_FREE_BYTES) {
+                    handle.fail("no_space")
+                    return@withContext DownloadResult.Failed("no_space")
+                }
                 val partial = resumeFrom ?: File(dir, ".orangedrop-${Tokens.randomHex(6)}.part")
                 leftover = partial
                 while (true) {
@@ -491,6 +557,7 @@ class RemoteClient(
     private companion object {
         const val CONNECT_TIMEOUT_MS = 4_000
         const val MAX_RESUMES = 3
+        const val MIN_FREE_BYTES = 16L * 1024 * 1024
         const val RESUME_DELAY_MS = 1_500L
         const val REQUEST_WAIT_MS = 95_000L
         const val POLL_INTERVAL_MS = 1_000L

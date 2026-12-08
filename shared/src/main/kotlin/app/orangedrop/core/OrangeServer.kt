@@ -44,12 +44,20 @@ class OrangeServer(
     fun answerAccess(id: String, allow: Boolean, remember: Boolean = false): Boolean =
         core.auth.decide(id, allow, remember)
 
+    /** Disconnects one device (its next request is refused). */
+    fun revokeSession(id: String): Boolean {
+        val revoked = core.auth.revokeSession(id)
+        if (revoked) publishStatus()
+        return revoked
+    }
+
     private val statusState = MutableStateFlow(ServerStatus())
     val status: StateFlow<ServerStatus> = statusState.asStateFlow()
 
     private val mutex = Mutex()
     private var engine: EmbeddedServer<*, *>? = null
     private var ticker: Job? = null
+    private var joinWatcher: Job? = null
     private var host: String? = null
     private var port: Int = 0
 
@@ -64,6 +72,7 @@ class OrangeServer(
             throw ServerStartException.NoNetwork()
         }
 
+        core.allowedHosts = setOf(bindHost.lowercase(), "127.0.0.1", "localhost")
         val server = embeddedServer(CIO, host = bindHost, port = config.port) { orangeModule(core) }
         try {
             withContext(Dispatchers.IO) { server.start(wait = false) }
@@ -86,6 +95,8 @@ class OrangeServer(
         core.touch()
         publishStatus()
         ticker = scope.launch { watchdog() }
+        // The QR code changes after every use; show the new one at once.
+        joinWatcher = scope.launch { core.auth.joinTokenFlow.collect { publishStatus() } }
         statusState.value
     }
 
@@ -96,8 +107,11 @@ class OrangeServer(
     private suspend fun stopLocked(reason: StopReason) {
         val server = engine ?: return
         engine = null
+        joinWatcher?.cancel()
+        joinWatcher = null
         withContext(NonCancellable) {
             core.tracker.cancelAll()
+            core.shares.clear()
             core.auth.revokeAll()
             withContext(Dispatchers.IO) {
                 server.stop(gracePeriodMillis = 300, timeoutMillis = 2_000)
@@ -130,7 +144,9 @@ class OrangeServer(
     }
 
     private fun publishStatus() {
+        if (engine == null) return
         val h = host ?: return
+        val sessions = core.auth.connectedSessions(ACTIVE_WINDOW_MS)
         val url = "http://$h:$port"
         statusState.value = ServerStatus(
             phase = ServerPhase.RUNNING,
@@ -139,7 +155,8 @@ class OrangeServer(
             url = url,
             joinUrl = "$url/j/${core.auth.joinToken}",
             pin = core.auth.pin.value,
-            connectedDevices = core.auth.activeDevices(ACTIVE_WINDOW_MS),
+            connectedDevices = sessions.size,
+            sessions = sessions,
         )
     }
 

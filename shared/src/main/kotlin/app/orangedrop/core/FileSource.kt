@@ -19,6 +19,9 @@ interface FileSource {
 
     /** Opens a fresh stream starting at [offset] bytes. The caller closes it. */
     fun open(offset: Long = 0): InputStream
+
+    /** Called when the file stops being shared; sources holding something open let go of it here. */
+    fun release() {}
 }
 
 class JavaFileSource(

@@ -39,6 +39,12 @@ data class RemoteSnapshot(
     /** false when the other device is itself in "receive" mode and has nothing to download. */
     val canDownload: Boolean = true,
     val files: List<RemoteFile> = emptyList(),
+    /** Files queued in the current download batch and how many are finished (0/0 when idle). */
+    val batchTotal: Int = 0,
+    val batchDone: Int = 0,
+    val testingSpeed: Boolean = false,
+    /** Result of the last speed test, bytes per second. */
+    val speedBytesPerSec: Long? = null,
 )
 
 /** Everything a UI needs, in one immutable object. */
@@ -294,13 +300,17 @@ class HostCoordinator(
         val client = remote ?: return
         val wanted = state.value.remote?.files.orEmpty().filter { it.id in ids }
         if (wanted.isEmpty()) return
+        state.update { snap ->
+            snap.copy(remote = snap.remote?.let { r -> r.copy(batchTotal = r.batchTotal + wanted.size) })
+        }
         scope.launch {
             downloadMutex.withLock {
                 for (file in wanted) {
                     if (remote !== client) return@launch
-                    when (val result = client.download(file, state.value.settings.saveDir)) {
+                    val result = client.download(file, state.value.settings.saveDir)
+                    finishOneDownload(single = wanted.size == 1 && (state.value.remote?.batchTotal ?: 0) <= 1, name = file.name, ok = result is DownloadResult.Saved)
+                    when (result) {
                         is DownloadResult.Saved -> {
-                            notice("Pobrano: ${file.name}")
                             try {
                                 onFileReceived(result.received)
                             } catch (e: CancellationException) {
@@ -311,6 +321,7 @@ class HostCoordinator(
                         }
                         is DownloadResult.Failed -> when (result.reason) {
                             "cancelled" -> Unit
+                            "no_space" -> notice("Za mało miejsca, żeby pobrać: ${file.name}")
                             "session_expired" -> {
                                 endRemote(client, "Sesja wygasła. Połącz się ponownie.")
                                 return@launch
@@ -321,6 +332,37 @@ class HostCoordinator(
                 }
             }
         }
+    }
+
+    /** Counts a finished file in the batch; when the batch ends it is reset and (for many files) summarised. */
+    private fun finishOneDownload(single: Boolean, name: String, ok: Boolean) {
+        var summary = 0
+        state.update { snap ->
+            summary = 0
+            val r = snap.remote ?: return@update snap
+            val done = r.batchDone + 1
+            if (done >= r.batchTotal) {
+                summary = r.batchTotal
+                snap.copy(remote = r.copy(batchTotal = 0, batchDone = 0))
+            } else {
+                snap.copy(remote = r.copy(batchDone = done))
+            }
+        }
+        if (summary > 1) notice("Pobrano $summary plików") else if (single && ok) notice("Pobrano: $name")
+    }
+
+    /** Measures the real speed to the connected device. */
+    suspend fun runSpeedTest() {
+        val client = remote ?: return
+        state.update { snap -> snap.copy(remote = snap.remote?.copy(testingSpeed = true, speedBytesPerSec = null)) }
+        val result = client.speedTest()
+        state.update { snap -> snap.copy(remote = snap.remote?.copy(testingSpeed = false, speedBytesPerSec = result)) }
+        if (result == null) notice("Test prędkości nie powiódł się.")
+    }
+
+    /** Disconnects one device from this host. */
+    fun revokeSession(id: String) {
+        server?.revokeSession(id)
     }
 
     // ---- shared actions -----------------------------------------------------------------------
@@ -491,6 +533,7 @@ class HostCoordinator(
         ConnectResult.Denied -> "Drugie urządzenie odrzuciło prośbę o dostęp."
         ConnectResult.TimedOut -> "Nikt nie zatwierdził na czas. Spróbuj ponownie."
         ConnectResult.Cancelled -> ""
+        ConnectResult.UntrustedHost -> "Nie udało się zweryfikować urządzenia. Połącz się ponownie kodem."
     }
 
     private companion object {

@@ -14,6 +14,8 @@ data class ServerStatus(
     val joinUrl: String? = null,
     val pin: String? = null,
     val connectedDevices: Int = 0,
+    /** Who is connected right now; the host can disconnect any of them. */
+    val sessions: List<ConnectedDevice> = emptyList(),
     val lastStopReason: StopReason? = null,
 )
 

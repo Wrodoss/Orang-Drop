@@ -183,6 +183,29 @@ fun SessionScreen(state: HostState, controller: HostController) {
             Panel {
                 Text("Połączone urządzenia: ${state.devices}", color = OrangeColors.Text, fontWeight = FontWeight.SemiBold)
                 Text("Wszystkie urządzenia muszą być w tej samej sieci Wi-Fi.", color = OrangeColors.Muted, fontSize = 13.sp)
+                if (state.connected.isNotEmpty()) {
+                    VSpace(8.dp)
+                    SpacedColumn(gap = 6.dp) {
+                        state.connected.forEach { device ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(OrangeColors.Raised)
+                                    .padding(start = 14.dp, top = 2.dp, bottom = 2.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(device.label, color = OrangeColors.Text, fontSize = 14.sp)
+                                    Text(device.address, color = OrangeColors.Muted, fontSize = 12.sp)
+                                }
+                                TextButton(onClick = { controller.kickDevice(device.id) }) {
+                                    Text("Odłącz", color = OrangeColors.Danger)
+                                }
+                            }
+                        }
+                    }
+                }
                 val hint = controller.platformHint
                 if (hint != null && state.devices == 0) {
                     VSpace(8.dp)
@@ -356,6 +379,8 @@ fun ConnectScreen(state: HostState, controller: HostController, nav: AppNav) {
             }
         }
 
+        Troubleshooting()
+
         Panel {
             SectionTitle("Albo odwrotnie")
             VSpace(4.dp)
@@ -367,6 +392,21 @@ fun ConnectScreen(state: HostState, controller: HostController, nav: AppNav) {
             VSpace(12.dp)
             SecondaryButton("Pokaż mój adres i kod") { controller.startReceive() }
         }
+    }
+}
+
+@Composable
+private fun Troubleshooting() {
+    Panel {
+        SectionTitle("Nie działa połączenie?")
+        VSpace(6.dp)
+        Text("1. Oba urządzenia muszą być w tej samej sieci Wi-Fi (nie w sieci dla gości).", color = OrangeColors.Muted, fontSize = 14.sp)
+        VSpace(4.dp)
+        Text("2. Niektóre routery blokują rozmowę między urządzeniami (izolacja klientów). Wyłącz ją w ustawieniach routera albo użyj hotspotu z telefonu.", color = OrangeColors.Muted, fontSize = 14.sp)
+        VSpace(4.dp)
+        Text("3. Na Windows zezwól OrangeDrop w Zaporze (sieci prywatne i publiczne).", color = OrangeColors.Muted, fontSize = 14.sp)
+        VSpace(4.dp)
+        Text("4. Wyłącz VPN na czas przesyłania.", color = OrangeColors.Muted, fontSize = 14.sp)
     }
 }
 
@@ -420,6 +460,18 @@ fun RemoteScreen(state: HostState, controller: HostController, nav: AppNav) {
                 }
             }
 
+            if (remote.batchTotal > 1) {
+                Panel {
+                    Text(
+                        "Pobieranie: ${remote.batchDone} z ${remote.batchTotal} plików",
+                        color = OrangeColors.Text,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    VSpace(8.dp)
+                    ProgressBar(remote.batchDone.toFloat() / remote.batchTotal.toFloat())
+                }
+            }
+
             if (state.active.isNotEmpty()) {
                 SectionTitle("Trwa pobieranie")
                 SpacedColumn(gap = 8.dp) {
@@ -434,6 +486,25 @@ fun RemoteScreen(state: HostState, controller: HostController, nav: AppNav) {
                 SpacedColumn(gap = 8.dp) { received.forEach { TransferRow(it, null) } }
             }
             SecondaryButton("Otwórz folder zapisu") { controller.openSaveFolder() }
+
+            Panel {
+                SectionTitle("Prędkość połączenia")
+                VSpace(4.dp)
+                val speed = remote.speedBytesPerSec
+                Text(
+                    when {
+                        remote.testingSpeed -> "Mierzę…"
+                        speed != null -> "${formatBytes(speed)}/s (około ${(speed * 8 / 1_000_000)} Mb/s)"
+                        else -> "Sprawdź, jak szybko te dwa urządzenia naprawdę przesyłają dane."
+                    },
+                    color = OrangeColors.Muted,
+                    fontSize = 14.sp,
+                )
+                VSpace(10.dp)
+                SecondaryButton(if (remote.testingSpeed) "Mierzę…" else "Sprawdź prędkość") {
+                    if (!remote.testingSpeed) controller.runSpeedTest()
+                }
+            }
         }
 
         Box(
@@ -573,6 +644,8 @@ fun SettingsScreen(state: HostState, controller: HostController, nav: AppNav) {
                 }
             }
         }
+
+        Troubleshooting()
 
         error?.let { Text(it, color = OrangeColors.Danger, fontSize = 14.sp) }
         if (saved) Text("Zapisano. Zmiany obowiązują od następnego uruchomienia serwera.", color = OrangeColors.OrangeSoft, fontSize = 14.sp)

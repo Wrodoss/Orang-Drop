@@ -50,13 +50,27 @@ internal data class ErrorBody(val error: String, val retryAfterSeconds: Long? = 
 internal data class OkBody(val ok: Boolean = true)
 
 @Serializable
-internal data class AccessRequestBody(val name: String? = null, val trustToken: String? = null)
+internal data class AccessRequestBody(
+    val name: String? = null,
+    val clientPub: String? = null,
+    val trustRef: String? = null,
+    val nonce: String? = null,
+    val proof: String? = null,
+)
+
+@Serializable
+internal data class ChallengeDto(val nonce: String)
 
 @Serializable
 internal data class AccessCreatedDto(val id: String, val expiresInSeconds: Long)
 
 @Serializable
-internal data class AccessStatusDto(val status: String, val trustToken: String? = null)
+internal data class AccessStatusDto(
+    val status: String,
+    val trustRef: String? = null,
+    val hostPub: String? = null,
+    val hostProof: String? = null,
+)
 
 @Serializable
 internal data class HelloDto(val app: String = "OrangeDrop", val hostId: String)
@@ -97,6 +111,8 @@ internal fun Application.orangeModule(core: ServerCore) {
         header("X-Frame-Options", "DENY")
         header("Content-Security-Policy", CSP)
         header("Cross-Origin-Resource-Policy", "same-origin")
+        header("Cross-Origin-Opener-Policy", "same-origin")
+        header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
     }
 
     routing {
@@ -115,6 +131,17 @@ internal fun Application.orangeModule(core: ServerCore) {
         get("/api/hello") {
             if (!call.guard(core)) return@get
             call.respondJson(HttpStatusCode.OK, HelloDto(hostId = core.hostId))
+        }
+
+        // A one-time value a remembered device signs to prove it owns its key (nothing secret is sent).
+        get("/api/challenge") {
+            if (!call.guard(core)) return@get
+            val nonce = core.auth.newChallenge(call.request.origin.remoteAddress)
+            if (nonce == null) {
+                call.respondJson(HttpStatusCode.TooManyRequests, ErrorBody("locked"))
+            } else {
+                call.respondJson(HttpStatusCode.OK, ChallengeDto(nonce))
+            }
         }
 
         // ---- authentication ------------------------------------------------------------------------
@@ -177,11 +204,17 @@ internal fun Application.orangeModule(core: ServerCore) {
             } catch (e: Exception) {
                 AccessRequestBody()
             }
+            val proof = if (body.trustRef != null && body.nonce != null && body.proof != null) {
+                TrustProof(body.trustRef, body.nonce, body.proof)
+            } else {
+                null
+            }
             val result = core.auth.requestAccess(
                 call.request.origin.remoteAddress,
                 call.request.headers[HttpHeaders.UserAgent].orEmpty(),
                 body.name,
-                body.trustToken,
+                proof,
+                body.clientPub,
             )
             when (result) {
                 is RequestResult.Created -> {
@@ -202,7 +235,10 @@ internal fun Application.orangeModule(core: ServerCore) {
                 RequestPoll.Pending -> call.respondJson(HttpStatusCode.OK, AccessStatusDto("pending"))
                 is RequestPoll.Approved -> {
                     call.startSession(core, result.granted, viaQr = false)
-                    call.respondJson(HttpStatusCode.OK, AccessStatusDto("approved", result.trustToken))
+                    call.respondJson(
+                        HttpStatusCode.OK,
+                        AccessStatusDto("approved", result.trust?.ref, result.trust?.hostPublicKey, result.hostProof),
+                    )
                 }
                 RequestPoll.Denied -> call.respondJson(HttpStatusCode.OK, AccessStatusDto("denied"))
                 RequestPoll.Unknown -> call.respondJson(HttpStatusCode.NotFound, ErrorBody("unknown"))
@@ -252,6 +288,20 @@ internal fun Application.orangeModule(core: ServerCore) {
                 return@get
             }
             call.respondDownload(core, file)
+        }
+
+        // Sends zeros so the other device can measure the real speed of this connection.
+        get("/api/speedtest") {
+            call.authed(core) ?: return@get
+            val megabytes = (call.request.queryParameters["mb"]?.toIntOrNull() ?: 16).coerceIn(1, 64)
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respondOutputStream(ContentType.Application.OctetStream) {
+                val out = this
+                withContext(Dispatchers.IO) {
+                    val chunk = ByteArray(256 * 1024)
+                    repeat(megabytes * 4) { out.write(chunk) }
+                }
+            }
         }
 
         // Everything that is shared, as one zip with the folder structure kept.
@@ -323,6 +373,10 @@ internal fun Application.orangeModule(core: ServerCore) {
 // ---- helpers ---------------------------------------------------------------------------------------
 
 private suspend fun ApplicationCall.guard(core: ServerCore): Boolean {
+    if (!core.hostAllowed(request.headers[HttpHeaders.Host])) {
+        respondText("Forbidden", ContentType.Text.Plain, HttpStatusCode.Forbidden)
+        return false
+    }
     if (core.clientFilter(request.origin.remoteAddress)) return true
     respondText("Forbidden", ContentType.Text.Plain, HttpStatusCode.Forbidden)
     return false
@@ -331,7 +385,7 @@ private suspend fun ApplicationCall.guard(core: ServerCore): Boolean {
 /** Guard + session check. Responds 401 and returns null when the caller is not signed in. */
 private suspend fun ApplicationCall.authed(core: ServerCore): SessionInfo? {
     if (!guard(core)) return null
-    val session = core.auth.authenticate(request.cookies[SESSION_COOKIE])
+    val session = core.auth.authenticate(request.cookies[SESSION_COOKIE], request.origin.remoteAddress)
     if (session == null) {
         respondJson(HttpStatusCode.Unauthorized, ErrorBody("unauthorized"))
         return null

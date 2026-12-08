@@ -67,17 +67,32 @@ All devices must be on the same Wi-Fi.
 
 ## Security model
 
-- Bound to a private LAN address, never `0.0.0.0` by default; non-private clients get 403.
-- Join token: 192-bit random. PIN: per-IP lockout (5 tries / 5 min), global lockout and
-  automatic PIN rotation after 20 wrong guesses.
-- Sessions: 256-bit random token in an `HttpOnly; SameSite=Strict` cookie, stored hashed,
-  30 min idle / 8 h absolute lifetime, max 16 sessions. New link + PIN on every start.
+OrangeDrop talks plain HTTP on your local network (no TLS), so the design assumes a home or
+hotspot network and tries to make sure that **nothing worth stealing travels over it**.
+
+- Bound to a private LAN address, never `0.0.0.0`; clients outside private ranges get 403.
+  Requests whose `Host` header is not the server's own address are refused (blocks DNS rebinding).
+- Three ways in, all ending in a random 256-bit session token in an `HttpOnly; SameSite=Strict` cookie
+  (stored hashed, 30 min idle / 8 h absolute, max 16 sessions, **valid only from the address it was issued to**):
+  - QR link: 192-bit random token that is **replaced as soon as it has been used**;
+  - PIN: per-IP lockout (5 tries / 5 min), global lockout, automatic PIN rotation after 20 wrong guesses;
+  - access request: the host taps *Zezwól*; 6 requests per minute per device, 3 denials block a device for 10 minutes.
+- Remembered devices: no token is ever sent. When the host chooses *Zezwól i zapamiętaj*, both sides derive
+  a shared key with an ECDH (P-256) exchange, so a passive listener cannot compute it. Afterwards the device
+  proves it owns the key with an HMAC over a **one-time, address-bound, 30-second challenge** (replay-proof)
+  and the host answers with its own proof. Forgetting a device deletes the key.
+- The host sees who is connected and can disconnect any device at any moment.
 - State-changing requests require the `X-OrangeDrop` header (CSRF); no CORS is served.
-- Downloads address files by random id only, so there is no path to traverse.
-- Uploads: names sanitized per segment, `.`/`..` rejected, canonical path must stay inside
-  the save folder (symlinks included), Windows reserved names renamed, never overwrite,
-  written to a hidden `.part` file and renamed when complete, size limit enforced while streaming.
-- Strict CSP, `nosniff`, `no-referrer`, no frames. Nothing is written to logs.
+- Downloads address files by random id only, so there is no path to traverse. A device you connect to
+  cannot write outside your save folder either (paths are sanitized, `..` and symlinks rejected), and the
+  app checks free space before downloading.
+- Uploads: names sanitized per segment, Windows reserved names renamed, never overwrite, written to a hidden
+  `.part` file and renamed when complete, size limit enforced while streaming.
+- Strict CSP, `nosniff`, `no-referrer`, COOP, Permissions-Policy, no frames. Nothing is written to logs.
+- The app only connects to private/local addresses, never to the internet.
+
+What is **not** protected: file contents and session cookies are not encrypted on the wire, and an
+attacker already on your Wi-Fi who can also *change* traffic could still interfere. Do not use it on networks you do not trust.
 
 ## Running the tests
 
@@ -99,5 +114,4 @@ A Gradle wrapper is not committed (it needs a binary jar); run `gradle wrapper` 
 
 ## Known limits
 
-- Files shared from another app's *Share* menu are readable only while OrangeDrop stays open (Android grants them temporarily).
 - Speed on a real network has not been measured yet.

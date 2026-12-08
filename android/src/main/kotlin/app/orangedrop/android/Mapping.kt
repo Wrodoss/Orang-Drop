@@ -9,6 +9,7 @@ import app.orangedrop.core.TransferInfo
 import app.orangedrop.core.TransferStatus
 import app.orangedrop.ui.HostState
 import app.orangedrop.ui.UiAccessRequest
+import app.orangedrop.ui.UiConnected
 import app.orangedrop.ui.UiDevice
 import app.orangedrop.ui.UiFile
 import app.orangedrop.ui.UiMode
@@ -48,6 +49,7 @@ fun HostSnapshot.toUi(saveFolderLabel: String) = HostState(
     joinUrl = status.joinUrl,
     pin = status.pin,
     devices = status.connectedDevices,
+    connected = status.sessions.map { UiConnected(it.id, it.label, it.address) },
     files = files.map { UiFile(it.id, it.path, it.size) },
     items = ShareGroups.group(files).map { UiShareItem(it.label, it.isFolder, it.count, it.totalSize, it.ids) },
     trusted = trusted.map { UiTrusted(it.id, it.name) },
@@ -56,7 +58,10 @@ fun HostSnapshot.toUi(saveFolderLabel: String) = HostState(
     network = networkIp,
     settings = UiSettings(settings.port, settings.idleMinutes, saveFolderLabel),
     remote = remote?.let { r ->
-        UiRemote(r.address, r.connecting, r.canDownload, r.files.map { f -> UiFile(f.id, f.path, f.size) })
+        UiRemote(
+            r.address, r.connecting, r.canDownload, r.files.map { f -> UiFile(f.id, f.path, f.size) },
+            r.batchTotal, r.batchDone, r.testingSpeed, r.speedBytesPerSec,
+        )
     },
     nearby = devices.map { UiDevice(it.id, it.name, if (it.port == 80) it.host else "${it.host}:${it.port}") },
     requests = requests.map { UiAccessRequest(it.id, it.label, it.address) },
